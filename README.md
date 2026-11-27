@@ -1,96 +1,203 @@
-# router-agent (`ra`)
+<p align="center">
+  <img src="docs/assets/logo.png" alt="pi-router-agent logo" width="112" height="112" />
+</p>
 
-轻量、单入口、多工作区的 Router-Agent CLI，底层基于 **`pi` CLI**，自动完成工作区发现、Session 复用/新建/带摘要延续决策与流式派发。
+<h1 align="center">pi-router-agent (<code>ra</code>)</h1>
+
+<p align="center">
+  <strong>一个入口，指挥所有本地代码仓库的 AI 编程会话。</strong><br />
+  Lightweight single-inbox, multi-workspace <strong>Router Agent</strong> for <code>pi</code> CLI — with a concurrent terminal REPL and a native macOS desktop command center.
+</p>
+
+<p align="center">
+  <img src="docs/assets/hero-showcase.png" alt="pi-router-agent macOS Command Center and Quick Launch showcase" width="100%" />
+</p>
+
+同时维护多个项目时，你不需要再反复 `cd` 切目录、翻找历史会话、或手动管理多个终端窗口。按下 `⌘⇧R` 或敲下 `ra`，直接说自然语言需求：它会自动识别目标项目、决定复用还是新建会话、后台并行执行，并在任务完成时主动提醒你。
+
+---
+
+## 它解决什么问题？
+
+| 传统多项目 AI 编程 | 使用 `pi-router-agent` |
+| --- | --- |
+| 每次都要切目录、找对应终端和历史 Session | **单入口派发**：全局悬浮框 `⌘⇧R` 或命令行 `ra` 直接提需求 |
+| 记不清该继续哪个对话，或不小心把需求发错仓库 | **三层高准路由**：自动扫描项目与 Git 画像，高置信直发，低置信弹窗 1-click 确认，发错一键 `--fix` 纠偏 |
+| 同一个长会话聊太久导致上下文腐化、效果下降 | **自动防腐化**：超过轮次阈值自动 `carry_over`，新开干净会话并注入前情摘要 |
+| 切去干别的事后，不知道后台任务什么时候跑完 | **多通道完成提醒**：主窗口 Toast + 菜单栏徽标 + Dock 角标/弹跳 + macOS 系统通知，点击直达会话 |
+| 多个任务串行干等，或同一会话并发写坏状态 | **并发安全调度**：不同会话真并行执行，同一会话自动 FIFO 排队 |
+
+---
 
 ## 核心特性
 
-- **三层高准确路由**：
-  - Layer 0：可选显式覆写（`@项目名`、`#new`、`#s01`、“继续刚才那个”）确定性短路；
-  - Layer 1：自动扫描工作区画像（元信息 + 技术栈 + 近期 Git 分支/提交/变更路径）与活跃 Session 状态卡；
-  - Layer 2：结构化 Rubric + Top-2 竞争差（Margin）+ 代码侧确定性校准，高置信直发、低置信 1-click 确认。
-- **自动防上下文腐化**：命中超长轮次 Session 时自动转为 `carry_over`，新建干净会话并注入精简前情摘要。
-- **极简操作体验**：日常只需 `ra "你的需求"` 或进入常驻 REPL `ra`；分错时 `ra --fix` 一键重派；需要深度交互时 `ra attach` 无缝切入原生 `pi` TUI。
+- **双端统一，实时同步**：提供命令行 `ra` 与 macOS 暗色毛玻璃桌面版（Electron + React），共享同一套路由引擎与 `~/.router-agent/state.db`，两边操作实时同步。
+- **三层路由 + 显式快捷语法**：
+  - **Layer 0（确定性短路）**：支持 `@项目名` 指定仓库、`/` 或 `#` 选择活跃会话（`#s01`）或强制新建（`/new` / `#new`），桌面端与快捷框均提供下拉补全和 `@项目` 联动筛选。
+  - **Layer 1（自动画像）**：自动扫描本地工作区的元信息、技术栈、Git 分支、近期提交与变更路径，维护活跃 Session 状态卡。
+  - **Layer 2（语义决策 + 校准）**：结合结构化 Rubric、Top-2 竞争差（Margin）与代码侧确定性校准输出决策；高置信直接后台派发，低置信自动展开候选确认。
+- **Router 监控指标**：桌面端内置紧凑可展开的 Router 监控栏，分别统计「路由决策」与「会话摘要」的调用次数、失败数、输入/输出/总 Token 及总耗时/平均耗时/最近单次指标（不含下游任务执行）。
+- **无痛接管原生 `pi`**：后台任务跑完或需要深度交互时，执行 `ra attach` 或在桌面端一键唤起终端无缝切入原生 `pi` TUI。
 
-## 安装与构建
+### 工作原理
 
-需要 Node.js `>= 24.0.0`、`pnpm` 和本地已安装的 `pi` CLI。
+<p align="center">
+  <img src="docs/assets/architecture.png" alt="pi-router-agent single-inbox multi-workspace routing architecture" width="100%" />
+</p>
+
+```mermaid
+flowchart LR
+  Input["需求入口: ⌘⇧R 快捷窗 / 桌面指挥台 / ra CLI"] --> L0{"Layer 0\n显式 @项目 / #会话 / /new"}
+  L0 -->|命中| Exec["并发调度器 JobManager"]
+  L0 -->|自然语言| L2["Layer 1+2\n工作区画像 + 活跃会话卡 + 置信度校准"]
+  L2 -->|高置信| Exec
+  L2 -->|低置信| Clarify["1-click 候选确认"] --> Exec
+  Exec --> Pi["多工作区并发执行 pi CLI"]
+  Pi --> Notify["流式输出 + 会话摘要更新 + 多通道完成提醒"]
+```
+
+---
+
+## 30 秒快速开始
+
+### 环境要求
+
+- **Node.js `>= 24.0.0`**（使用内置 `node:sqlite`）
+- **`pnpm`**
+- 本地已安装并可用的 **`pi` CLI**
+
+### 1. 克隆并安装
 
 ```bash
+git clone https://github.com/superyeda/pi-router-agent.git
+cd pi-router-agent
 pnpm install
 pnpm build
-# 方式一（推荐，每次 pnpm build 后自动生效）：软链到 ~/.local/bin
+
+# 将 ra 命令链接到 PATH（推荐，后续 pnpm build 后自动生效）
 ln -sf "$(pwd)/dist/index.js" ~/.local/bin/ra
-# 方式二：通过 npm 全局链接
-# npm link
 ```
 
-## 快速开始
+### 2. 初始化你的工作区目录
 
 ```bash
-# 1. 环境自检（检查 pi CLI、工作区自动发现、路由模型）
-ra doctor
-
-# 2. 查看自动发现的工作区画像（默认扫描 ~/Desktop/ai-tools）
-ra workspaces
-
-# 3. 演练路由决策（不实际执行 pi）
-ra --dry-run --verbose "帮我修一下登录 token 刷新问题"
-
-# 4. 进入输入/输出分离的并发统一入口（推荐）
-ra
-# 上方为独立输出区，底部输入栏可随时连续发需求：
-# - 不同 Session 真并行后台执行
-# - 同 Session 自动 FIFO 排队不冲突
-# - 内置 /jobs /show /stream /ls /fix /attach
-
-# 5. 或者双窗口物理分离：左窗运行 ra 发需求，右窗运行独立输出监视器
-ra watch
-
-# 6. 命令行辅助查看
-ra ls             # 查看活跃 Session 状态卡
-ra jobs           # 查看后台任务列表
-ra show [j01|s01] # 查看完整回复日志
-ra --fix          # 纠偏并重派上一条需求
-ra attach [s01]   # 一键接管进入原生 pi 交互 TUI
-ra archive s01    # 手动归档会话
+ra init
 ```
 
-## 配置说明
+编辑生成的 `~/.router-agent/config.json`，把 `workspaceRoots` 改成你存放代码仓库的目录（默认扫描 `~/Desktop/ai-tools`）：
 
-运行 `ra init` 生成 `~/.router-agent/config.json`，可自定义 `workspaceRoots`、`pi` 参数与路由阈值。
+```json
+{
+  "workspaceRoots": ["~/Projects", "~/Work"],
+  "routerLlm": {
+    "provider": "auto"
+  }
+}
+```
 
-Router 自身推理引擎默认按以下环境变量自动检测（不硬编码任何密钥）：
-1. `ROUTER_LLM_API_KEY` + `ROUTER_LLM_BASE_URL`（OpenAI-compatible）
+### 3. 一键自检
+
+```bash
+ra doctor
+```
+
+确认 `pi CLI`、`路由模型` 与自动发现的 `工作区` 均正常后即可开用。
+
+---
+
+## 两种使用方式
+
+### 方式一：macOS 桌面端（推荐）
+
+桌面端提供 **指挥台主窗口** + **菜单栏常驻** + **全局悬浮快搜条（默认 `⌘⇧R`）**：
+
+```bash
+# 打包本地 macOS 应用并直接打开（自动完成本地 ad-hoc 签名）
+pnpm desktop:pack
+open desktop/dist-mac/mac-arm64/Router-Agent.app
+
+# 或以开发热更新模式启动
+pnpm desktop:dev
+```
+
+日常使用姿势：
+1. 在任意界面按 **`⌘⇧R`** 呼出快捷输入框。
+2. 直接输入自然语言需求，或输入 `@` 选项目、输入 `/` 或 `#` 选活跃会话 / `/new` 新建会话（`↑↓` 导航、`Enter`/`Tab` 选中）。
+3. 回车派发后自动收起；后台任务完成时通过 **Toast / 菜单栏 `✓` / Dock 角标与弹跳 / 系统通知** 提醒，点击直达会话查看工具时间线与 Markdown 回复。
+4. 需要深度交互时，点「终端接管」直接切入原生 `pi` TUI。
+
+> 若未看到 macOS 系统横幅，请检查「系统设置 → 通知 → Router-Agent」及是否开启专注模式。
+
+### 方式二：命令行 CLI（`ra`）
+
+```bash
+# 进入输入/输出分离的并发统一入口（推荐）
+ra
+
+# 单次快速派发需求
+ra "帮我修一下登录 token 刷新报错"
+
+# 先演练路由决策，不实际执行 pi
+ra --dry-run --verbose "给订单接口补一下参数校验"
+
+# 显式指定项目或会话
+ra "@my-api /new 新增健康检查接口"
+ra "#s01 顺便补个单元测试"
+```
+
+常用命令速查：
+
+| 命令 | 说明 |
+| --- | --- |
+| `ra` | 启动输入/输出分离的并发 REPL（内置 `/jobs` `/show` `/stream` `/ls` `/fix` `/attach`） |
+| `ra watch [j01\|s01]` | 独立实时输出监视器，适合双分屏追踪后台任务日志 |
+| `ra workspaces` (`ra ws`) | 查看自动扫描到的工作区画像（加 `-r` 强制刷新） |
+| `ra ls` | 查看活跃 Session 状态卡（加 `-a` 含已归档） |
+| `ra jobs` | 查看后台派发任务列表与状态 |
+| `ra show [j01\|s01]` | 查看指定任务或会话的完整输出日志 |
+| `ra --fix` | 上一条分错时，一键纠偏并重新派发 |
+| `ra attach [s01]` | 无缝接管进入原生 `pi` 交互 TUI |
+| `ra archive <s01>` | 手动归档不再使用的会话 |
+| `ra doctor` | 环境自检（检查 `pi`、配置、数据库与残留锁） |
+
+---
+
+## 路由模型配置
+
+Router 自身推理引擎默认按以下优先级自动检测环境变量（**不硬编码密钥**）：
+
+1. `ROUTER_LLM_API_KEY` + `ROUTER_LLM_BASE_URL`（任意 OpenAI-compatible 接口）
 2. `GEMINI_API_KEY`
 3. `OPENAI_API_KEY`
 4. `ANTHROPIC_API_KEY`
-5. 若均未配置，自动兜底使用本机 `pi --no-session --no-tools` 无状态模式。
+5. 若以上均未配置，自动兜底调用本机无状态 `pi --mode json --no-session --no-tools`（也可在 `~/.router-agent/config.json` 中通过 `routerLlm.provider` 与 `routerLlm.model` 显式指定）。
 
-## Mac 桌面版（指挥台 + 悬浮快搜条）
+其他常用环境变量：
+- `ROUTER_AGENT_HOME`：自定义配置与状态库目录（默认 `~/.router-agent`）
+- `ROUTER_WORKSPACE_ROOTS`：以 `:` 分隔临时覆盖扫描目录
+- `ROUTER_LLM_PROVIDER` / `ROUTER_LLM_MODEL` / `ROUTER_LLM_BASE_URL`：临时覆盖路由模型设置
 
-项目内置基于 **Electron + React + Tailwind + Motion** 的 macOS 暗色毛玻璃桌面版（位于 `desktop/`），直接复用核心路由引擎与 `~/.router-agent/state.db`，与命令行 `ra` 实时双向同步：
+---
 
-- **指挥台主窗口**：工作区与活跃 Session 呼吸脉冲列表、并发任务总览流、路由决策可视化（Layer 0/2 徽标、置信度进度条、校准公式）、动态工具执行时间线、Markdown 代码高亮阅读、一键纠偏（`/fix`）与一键唤起系统终端接管原生 `pi`。
-- **菜单栏常驻 & 全局悬浮快搜条**：默认按 `⌘⇧R` 在任意应用上方呼出 Raycast 风格快捷输入框，高置信度直接派发并自动收起，低置信度原地展开候选卡片确认。
+## 开发、测试与评测
 
 ```bash
-# 开发模式启动 Mac 桌面端
-pnpm desktop:dev
+# 核心包：类型检查 & 单元测试
+pnpm typecheck
+pnpm test
 
-# 类型检查、桌面单元测试与生产构建
+# 桌面端：类型检查、单元测试 & 生产构建
 pnpm desktop:typecheck
 pnpm desktop:test
 pnpm desktop:build
 
-# 打包本地 macOS .app 应用（输出至 desktop/dist-mac/）
-pnpm desktop:pack
+# 路由准确率评测
+pnpm eval -- --offline   # 离线确定性短路回归
+pnpm eval                # 运行 30 条完整语义路由评测基准
 ```
 
-## 测试与准确率评测
+---
 
-```bash
-pnpm typecheck                  # TypeScript 严格类型检查
-pnpm test                       # 单元测试与端到端编排测试
-pnpm eval -- --offline          # 离线确定性短路回归
-pnpm eval                       # 运行 30 条完整路由准确率评测基准
-```
+## 相关关键词
+
+`pi-coding-agent` · `pi-cli` · `router-agent` · `ai-coding-agent` · `multi-workspace` · `multi-repo` · `agent-orchestration` · `session-manager` · `macos-desktop-app` · `developer-tools`
