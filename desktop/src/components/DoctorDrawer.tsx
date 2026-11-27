@@ -1,0 +1,181 @@
+import {
+  CheckCircle2,
+  Cpu,
+  Database,
+  FolderTree,
+  Keyboard,
+  Loader2,
+  RefreshCw,
+  Stethoscope,
+  Terminal,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import type { DoctorReport } from '../../shared/ipc-types.js';
+
+interface DoctorDrawerProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function DoctorDrawer({ open, onClose }: DoctorDrawerProps) {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId();
+  const [loading, setLoading] = useState(false);
+  const [report, setReport] = useState<DoctorReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const runCheck = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await window.routerDesktop.runDoctor();
+      setReport(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) {
+      dialog.showModal();
+      void runCheck();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
+  }, [open, runCheck]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      aria-labelledby={titleId}
+      onClose={() => {
+        if (dialogRef.current) dialogRef.current.returnValue = '';
+        onClose();
+      }}
+      className="ra-dialog w-full max-w-lg overflow-hidden"
+    >
+      <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
+        <div className="flex items-center gap-2">
+          <Stethoscope className="h-4 w-4 text-indigo-300" />
+          <h1 id={titleId} className="text-sm font-semibold text-zinc-100">
+            环境自检与配置状态 (Doctor)
+          </h1>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void runCheck()}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-xs text-zinc-300 hover:bg-white/[0.08] disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+            重新自检
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭自检窗口"
+            className="rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      <div className="ra-scroll max-h-[65vh] space-y-3 overflow-y-auto px-5 py-4 text-xs">
+        {loading && !report ? (
+          <div className="flex items-center justify-center gap-2 py-10 text-zinc-400">
+            <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+            <span>正在检测 pi CLI、工作区与路由模型...</span>
+          </div>
+        ) : error ? (
+          <div className="rounded-xl border border-rose-500/30 bg-rose-950/35 p-3 text-rose-200">
+            {error}
+          </div>
+        ) : report ? (
+          <>
+            <div className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-3">
+              <div className="flex items-center gap-2.5">
+                {report.piHealth.ok ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                ) : (
+                  <XCircle className="h-4 w-4 text-rose-400" />
+                )}
+                <div>
+                  <div className="font-medium text-zinc-100">pi CLI 运行时</div>
+                  <div className="font-mono text-[11px] text-zinc-400">
+                    {report.piHealth.detail}
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                  report.piHealth.ok
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                {report.piHealth.ok ? '正常' : '异常'}
+              </span>
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-white/[0.08] bg-white/[0.03] p-3.5">
+              <div className="flex items-center justify-between gap-4">
+                <span className="inline-flex items-center gap-1.5 text-zinc-400">
+                  <Cpu className="h-3.5 w-3.5 text-indigo-300" />
+                  路由模型
+                </span>
+                <span className="font-mono text-cyan-300">{report.routerModel}</span>
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <span className="inline-flex items-center gap-1.5 text-zinc-400">
+                  <FolderTree className="h-3.5 w-3.5 text-indigo-300" />
+                  已发现工作区
+                </span>
+                <span className="font-mono text-zinc-200">{report.workspaceCount} 个</span>
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <span className="inline-flex items-center gap-1.5 text-zinc-400">
+                  <Terminal className="h-3.5 w-3.5 text-indigo-300" />
+                  默认接管终端
+                </span>
+                <span className="font-mono text-zinc-200">{report.detectedTerminal}</span>
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <span className="inline-flex items-center gap-1.5 text-zinc-400">
+                  <Keyboard className="h-3.5 w-3.5 text-indigo-300" />
+                  悬浮快搜快捷键
+                </span>
+                <kbd className="rounded border border-white/15 bg-black/40 px-2 py-0.5 font-mono text-[11px] text-zinc-200">
+                  ⌘⇧R
+                </kbd>
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-white/[0.08] bg-black/30 p-3.5 text-[11px]">
+              <div className="flex items-center gap-1.5 font-medium text-zinc-300">
+                <Database className="h-3.5 w-3.5 text-zinc-400" />
+                与命令行 `ra` 共享数据路径
+              </div>
+              <div className="space-y-1 font-mono text-zinc-400">
+                <div className="truncate">配置: {report.configPath}</div>
+                <div className="truncate">状态库: {report.dbPath}</div>
+                <div className="truncate">扫描目录: {report.workspaceRoots.join(', ')}</div>
+              </div>
+            </div>
+          </>
+        ) : null}
+      </div>
+    </dialog>
+  );
+}

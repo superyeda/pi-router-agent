@@ -1,0 +1,238 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  type AgentAdapter,
+  type AgentRunRequest,
+  type AgentRunResult,
+  type AgentStreamCallbacks,
+  AuditRepo,
+  JobRepo,
+  loadConfig,
+  openDatabase,
+  RouterDispatcher,
+  type RouterRuntime,
+  SessionRepo,
+  WorkspaceRepo,
+} from 'pi-router-agent/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { RouterDesktopService } from '../electron/desktop-service.js';
+import type { DesktopEvent } from '../shared/ipc-types.js';
+
+function createMockRuntime(tmpDir: string, llmOutput: Record<string, unknown>) {
+  const config = loadConfig(path.join(tmpDir, 'config.json'));
+  config.workspaceRoots = [tmpDir];
+  const db = openDatabase(':memory:');
+  const workspaceRepo = new WorkspaceRepo(db);
+  const sessionRepo = new SessionRepo(db);
+  const auditRepo = new AuditRepo(db);
+  const jobRepo = new JobRepo(db);
+
+  const wsPath = path.join(tmpDir, 'demo-app');
+  fs.mkdirSync(wsPath, { recursive: true });
+  const now = new Date().toISOString();
+  workspaceRepo.upsert({
+    id: 'demo-app',
+    name: 'demo-app',
+    path: wsPath,
+    aliases: ['demo'],
+    description: 'Demo application workspace',
+    techStack: ['TypeScript'],
+    gitBranch: 'main',
+    recentCommits: ['feat: init'],
+    recentPaths: ['src/index.ts'],
+    lastModifiedAt: now,
+    scannedAt: now,
+  });
+
+  const llmClient = {
+    label: 'mock-llm',
+    async completeJson(_sys: string, user: string) {
+      if (user.includes('会话状态卡')) {
+        return {
+          title: '已完成测试任务',
+          summary: '执行了工具并输出回复',
+          status: 'active',
+          touchedModules: ['src/index.ts'],
+        };
+      }
+      return llmOutput;
+    },
+  };
+
+  const adapter: AgentAdapter = {
+    name: 'pi',
+    async run(req: AgentRunRequest, callbacks?: AgentStreamCallbacks): Promise<AgentRunResult> {
+      callbacks?.onToolStart?.('read', 'src/index.ts');
+      callbacks?.onToolEnd?.('read', false, 15);
+      callbacks?.onTextDelta?.('你好，');
+      callbacks?.onTextDelta?.(`已处理：${req.prompt}`);
+      return {
+        externalSessionId: req.externalSessionId,
+        assistantReply: `你好，已处理：${req.prompt}`,
+        observedFiles: ['src/index.ts'],
+        aborted: false,
+        stopReason: 'stop',
+      };
+    },
+    async attach() {
+      return 0;
+    },
+    async healthCheck() {
+      return { ok: true, detail: 'pi 0.0.0-mock' };
+    },
+  };
+
+  const dispatcher = new RouterDispatcher(
+    config,
+    workspaceRepo,
+    sessionRepo,
+    auditRepo,
+    llmClient,
+    adapter,
+  );
+
+  // 避免测试时覆盖我们手工插入的 workspace 缓存
+  dispatcher.refreshWorkspaces = () => workspaceRepo.listAll();
+
+  const runtime = {
+    config,
+    db,
+    workspaceRepo,
+    sessionRepo,
+    auditRepo,
+    jobRepo,
+    llmClient,
+    adapter,
+    dispatcher,
+    close: () => db.close(),
+  } as unknown as RouterRuntime;
+
+  return runtime;
+}
+
+describe('RouterDesktopService', () => {
+  const tmpDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tmpDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('streams tool & text events on explicit dispatch and parses persisted logs', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-desktop-svc-'));
+    tmpDirs.push(tmp);
+    const runtime = createMockRuntime(tmp, {});
+    const events: DesktopEvent[] = [];
+
+    const service = new RouterDesktopService(
+      runtime,
+      { onEvent: (e) => events.push(e) },
+      {
+        dbPath: ':memory:',
+        logsDir: path.join(tmp, 'logs'),
+        enableExternalDbWatch: false,
+      },
+    );
+
+    const res = await service.submitPrompt({ prompt: '@demo-app #new 帮我加个健康检查接口' });
+    expect(res.accepted).toBe(true);
+
+    // 等待异步任务完成
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (events.some((e) => e.type === 'job:completed')) resolve();
+        else setTimeout(check, 20);
+      };
+      check();
+    });
+
+    expect(events.some((e) => e.type === 'routing:receipt')).toBe(true);
+    expect(events.some((e) => e.type === 'job:tool_start')).toBe(true);
+    expect(events.some((e) => e.type === 'job:tool_end')).toBe(true);
+    expect(events.some((e) => e.type === 'job:text_delta')).toBe(true);
+
+    const snap = service.getSnapshot(true);
+    expect(snap.sessions.length).toBe(1);
+    const sid = snap.sessions[0]!.id;
+    const sessionData = service.getSessionJobs(sid);
+    expect(sessionData.jobs.length).toBe(1);
+    const parsed = sessionData.logs[sessionData.jobs[0]!.id];
+    expect(parsed?.tools[0]?.toolName).toBe('read');
+    expect(parsed?.reply).toContain('帮我加个健康检查接口');
+
+    service.dispose();
+  });
+
+  it('suspends low-confidence routing for async clarification and resumes upon user pick', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-desktop-clarify-'));
+    tmpDirs.push(tmp);
+    const runtime = createMockRuntime(tmp, {
+      workspaceId: 'demo-app',
+      action: 'clarify',
+      sessionId: null,
+      matchStrength: 'weak',
+      ambiguity: 'high',
+      evidence: [],
+      reason: '目标项目描述模糊',
+      suggestedTitle: '排查问题',
+      runnerUp: null,
+    });
+    const events: DesktopEvent[] = [];
+
+    const service = new RouterDesktopService(
+      runtime,
+      { onEvent: (e) => events.push(e) },
+      {
+        dbPath: ':memory:',
+        logsDir: path.join(tmp, 'logs'),
+        enableExternalDbWatch: false,
+      },
+    );
+
+    await service.submitPrompt({ prompt: '帮我看一下那个报错', sourceWindow: 'quick' });
+
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (events.some((e) => e.type === 'clarification:required')) resolve();
+        else setTimeout(check, 20);
+      };
+      check();
+    });
+
+    const clarifyEvt = events.find((e) => e.type === 'clarification:required');
+    expect(clarifyEvt?.type).toBe('clarification:required');
+    if (clarifyEvt?.type !== 'clarification:required') throw new Error('expected clarify');
+    expect(service.getPendingClarificationCount()).toBe(1);
+
+    const picked = clarifyEvt.payload.decision.candidates[0]!;
+    const resolved = service.resolveClarification({
+      clarifyId: clarifyEvt.payload.id,
+      candidate: picked,
+    });
+    expect(resolved.ok).toBe(true);
+    expect(service.getPendingClarificationCount()).toBe(0);
+
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (events.some((e) => e.type === 'job:completed')) resolve();
+        else setTimeout(check, 20);
+      };
+      check();
+    });
+
+    const snap = service.getSnapshot(true);
+    expect(snap.jobs[0]?.status).toBe('completed');
+
+    // 验证一键纠偏重派 (/fix)
+    const fixed = service.fixTarget({
+      prompt: '帮我看一下那个报错',
+      target: { workspaceId: 'demo-app', action: 'new', sessionId: null },
+    });
+    expect(fixed.job.id).toBe('j02');
+
+    await service.waitForAll();
+    service.dispose();
+  });
+});

@@ -66,6 +66,26 @@ Router 自身推理引擎默认按以下环境变量自动检测（不硬编码�
 4. `ANTHROPIC_API_KEY`
 5. 若均未配置，自动兜底使用本机 `pi --no-session --no-tools` 无状态模式。
 
+## Mac 桌面版（指挥台 + 悬浮快搜条）
+
+项目内置基于 **Electron + React + Tailwind + Motion** 的 macOS 暗色毛玻璃桌面版（位于 `desktop/`），直接复用核心路由引擎与 `~/.router-agent/state.db`，与命令行 `ra` 实时双向同步：
+
+- **指挥台主窗口**：工作区与活跃 Session 呼吸脉冲列表、并发任务总览流、路由决策可视化（Layer 0/2 徽标、置信度进度条、校准公式）、动态工具执行时间线、Markdown 代码高亮阅读、一键纠偏（`/fix`）与一键唤起系统终端接管原生 `pi`。
+- **菜单栏常驻 & 全局悬浮快搜条**：默认按 `⌘⇧R` 在任意应用上方呼出 Raycast 风格快捷输入框，高置信度直接派发并自动收起，低置信度原地展开候选卡片确认。
+
+```bash
+# 开发模式启动 Mac 桌面端
+pnpm desktop:dev
+
+# 类型检查、桌面单元测试与生产构建
+pnpm desktop:typecheck
+pnpm desktop:test
+pnpm desktop:build
+
+# 打包本地 macOS .app 应用（输出至 desktop/dist-mac/）
+pnpm desktop:pack
+```
+
 ## 测试与准确率评测
 
 ```bash

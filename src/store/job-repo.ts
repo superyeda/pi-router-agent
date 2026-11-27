@@ -104,6 +104,13 @@ export class JobRepo {
     return rows.map(mapRow);
   }
 
+  listBySession(sessionId: string, limit = 50): JobRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM jobs WHERE LOWER(session_id) = ? ORDER BY seq ASC LIMIT ?')
+      .all(sessionId.trim().toLowerCase(), limit) as unknown as JobRow[];
+    return rows.map(mapRow);
+  }
+
   markRunning(id: string): void {
     this.db
       .prepare("UPDATE jobs SET status = 'running', started_at = ? WHERE id = ?")

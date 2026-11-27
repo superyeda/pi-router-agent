@@ -1,16 +1,10 @@
 #!/usr/bin/env -S node --no-warnings=ExperimentalWarning
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import { Command } from 'commander';
 import pc from 'picocolors';
-import { PiAdapter } from './adapters/pi-adapter.js';
-import { RouterDispatcher } from './app/dispatcher.js';
+import { createRuntime } from './app/runtime.js';
 import { getConfigPath, getDbPath, loadConfig, saveConfig } from './config/config.js';
-import { createRouterLlmClient } from './router/llm-client.js';
-import { AuditRepo } from './store/audit-repo.js';
-import { openDatabase } from './store/db.js';
-import { JobRepo } from './store/job-repo.js';
-import { SessionRepo } from './store/session-repo.js';
-import { WorkspaceRepo } from './store/workspace-repo.js';
 import { promptClarification, promptFixTarget } from './ui/clarifier.js';
 import {
   formatJobTable,
@@ -20,35 +14,7 @@ import {
 } from './ui/formatter.js';
 import { createTerminalStreamCallbacks, startRepl } from './ui/repl.js';
 
-function createRuntime() {
-  const config = loadConfig();
-  const db = openDatabase();
-  const workspaceRepo = new WorkspaceRepo(db);
-  const sessionRepo = new SessionRepo(db);
-  const auditRepo = new AuditRepo(db);
-  const jobRepo = new JobRepo(db);
-  const llmClient = createRouterLlmClient(config);
-  const adapter = new PiAdapter(config.pi);
-  const dispatcher = new RouterDispatcher(
-    config,
-    workspaceRepo,
-    sessionRepo,
-    auditRepo,
-    llmClient,
-    adapter,
-  );
-  return {
-    config,
-    db,
-    workspaceRepo,
-    sessionRepo,
-    auditRepo,
-    jobRepo,
-    llmClient,
-    adapter,
-    dispatcher,
-  };
-}
+const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
 
 function readNewBytes(filePath: string, offset: number): { text: string; nextOffset: number } {
   if (!fs.existsSync(filePath)) return { text: '', nextOffset: offset };
@@ -71,7 +37,7 @@ async function main() {
   program
     .name('ra')
     .description('轻量单入口多工作区 Router-Agent（基于 pi CLI，输入/输出分离并发调度）')
-    .version('0.1.0')
+    .version(version)
     .argument('[prompt...]', '自然语言需求（留空进入输入/输出分离的并发统一入口）')
     .option('-n, --dry-run', '仅展示路由决策与置信度，不实际执行 pi', false)
     .option('-f, --fix', '纠偏并重新派发上一条需求', false)

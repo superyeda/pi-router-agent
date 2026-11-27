@@ -1,5 +1,8 @@
 node_modules/
 dist/
+desktop/out/
+desktop/dist-mac/
+*.tsbuildinfo
 coverage/
 *.db
 *.db-shm

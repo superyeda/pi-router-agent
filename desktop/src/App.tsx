@@ -1,0 +1,211 @@
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
+import { useMemo, useState } from 'react';
+import type { JobRecord } from '../shared/ipc-types.js';
+import { ClarificationOverlay } from './components/ClarificationOverlay.js';
+import { CommandComposer } from './components/CommandComposer.js';
+import { DoctorDrawer } from './components/DoctorDrawer.js';
+import { FixModal } from './components/FixModal.js';
+import { MissionFeed } from './components/MissionFeed.js';
+import { SessionDetail } from './components/SessionDetail.js';
+import { Sidebar } from './components/Sidebar.js';
+import { TitleBar } from './components/TitleBar.js';
+import { WorkspaceGrid } from './components/WorkspaceGrid.js';
+import { useRouterStore } from './store/useRouterStore.js';
+
+export function App() {
+  const {
+    state,
+    activeView,
+    setActiveView,
+    selectedWorkspaceId,
+    setSelectedWorkspaceId,
+    selectedSessionId,
+    openSession,
+    submitPrompt,
+    clearDryRun,
+    resolveClarification,
+    fixTarget,
+    refreshWorkspaces,
+    archiveSession,
+    attachSession,
+  } = useRouterStore();
+
+  const [doctorOpen, setDoctorOpen] = useState(false);
+  const [fixingJob, setFixingJob] = useState<JobRecord | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [draftPrefix, setDraftPrefix] = useState<string | null>(null);
+
+  const selectedSession = useMemo(
+    () => state.sessions.find((s) => s.id === selectedSessionId) ?? null,
+    [state.sessions, selectedSessionId],
+  );
+
+  const selectedSessionWorkspace = useMemo(
+    () =>
+      selectedSession
+        ? state.workspaces.find((w) => w.id === selectedSession.workspaceId) ?? null
+        : null,
+    [state.workspaces, selectedSession],
+  );
+
+  const selectedSessionJobs = useMemo(() => {
+    if (!selectedSessionId) return [];
+    const knownIds = state.sessionJobIds[selectedSessionId];
+    if (knownIds && knownIds.length > 0) {
+      const idSet = new Set(knownIds);
+      return state.jobs.filter((j) => idSet.has(j.id) || j.sessionId === selectedSessionId);
+    }
+    return state.jobs.filter((j) => j.sessionId === selectedSessionId);
+  }, [state.jobs, state.sessionJobIds, selectedSessionId]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshWorkspaces();
+    } finally {
+      setTimeout(() => setRefreshing(false), 350);
+    }
+  };
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--surface-base)] text-zinc-100">
+        {/* 顶层微弱氛围高光 */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-indigo-500/[0.08] via-cyan-500/[0.03] to-transparent"
+        />
+
+        <TitleBar
+          activeView={activeView}
+          onChangeView={setActiveView}
+          stats={state.stats}
+          routingInFlight={state.routingInFlight}
+          pendingClarifyCount={state.pendingClarifications.length}
+          hasSelectedSession={Boolean(selectedSession)}
+          refreshing={refreshing}
+          onRefreshWorkspaces={() => void handleRefresh()}
+          onOpenDoctor={() => setDoctorOpen(true)}
+        />
+
+        <div className="relative z-10 flex min-h-0 flex-1">
+          <Sidebar
+            workspaces={state.workspaces}
+            sessions={state.sessions}
+            stats={state.stats}
+            selectedWorkspaceId={selectedWorkspaceId}
+            selectedSessionId={selectedSessionId}
+            carryOverTurnLimit={state.carryOverTurnLimit}
+            onSelectWorkspace={(wsId) => {
+              setSelectedWorkspaceId(wsId);
+              if (activeView === 'workspaces') setActiveView('feed');
+            }}
+            onSelectSession={openSession}
+            onArchiveSession={(id) => void archiveSession(id)}
+            onAttachSession={(id) => void attachSession(id)}
+          />
+
+          <main className="flex min-w-0 flex-1 flex-col">
+            {activeView === 'feed' && (
+              <MissionFeed
+                jobs={state.jobs}
+                sessions={state.sessions}
+                auditLogs={state.auditLogs}
+                liveJobs={state.liveJobs}
+                routingByJobId={state.routingByJobId}
+                recentlyCompletedJobIds={state.recentlyCompletedJobIds}
+                selectedWorkspaceId={selectedWorkspaceId}
+                onOpenSession={openSession}
+                onFixJob={(job) => setFixingJob(job)}
+                onAttachSession={(id) => void attachSession(id)}
+              />
+            )}
+
+            {activeView === 'session' && (
+              <SessionDetail
+                session={selectedSession}
+                workspace={selectedSessionWorkspace}
+                jobs={selectedSessionJobs}
+                liveJobs={state.liveJobs}
+                parsedLogs={state.parsedLogs}
+                routingByJobId={state.routingByJobId}
+                onAttach={(id) => void attachSession(id)}
+                onArchive={(id) => void archiveSession(id)}
+                onFixJob={(job) => setFixingJob(job)}
+              />
+            )}
+
+            {activeView === 'workspaces' && (
+              <WorkspaceGrid
+                workspaces={state.workspaces}
+                sessions={state.sessions}
+                onRefresh={() => void handleRefresh()}
+                onQuickPromptWorkspace={(wsId) => {
+                  setDraftPrefix(`@${wsId}`);
+                  setActiveView('feed');
+                }}
+                onSelectWorkspaceFilter={(wsId) => {
+                  setSelectedWorkspaceId(wsId);
+                  setActiveView('feed');
+                }}
+              />
+            )}
+
+            {/* 歧义确认弹簧浮卡 */}
+            <ClarificationOverlay
+              items={state.pendingClarifications}
+              onResolve={(id, cand) => void resolveClarification(id, cand)}
+            />
+
+            {/* 底部常驻指挥输入框 */}
+            <CommandComposer
+              workspaces={state.workspaces}
+              sessions={state.sessions}
+              routingInFlight={state.routingInFlight}
+              externalDraft={draftPrefix}
+              onConsumeExternalDraft={() => setDraftPrefix(null)}
+              dryRunResult={state.dryRunResult}
+              onClearDryRun={clearDryRun}
+              onSubmit={submitPrompt}
+            />
+          </main>
+        </div>
+
+        {/* 纠偏重派原生 Modal Dialog */}
+        <FixModal
+          job={fixingJob}
+          workspaces={state.workspaces}
+          sessions={state.sessions}
+          onClose={() => setFixingJob(null)}
+          onConfirm={fixTarget}
+        />
+
+        {/* 环境自检原生 Modal Dialog */}
+        <DoctorDrawer open={doctorOpen} onClose={() => setDoctorOpen(false)} />
+
+        {/* 轻量右上角 Toast 反馈 */}
+        <div className="pointer-events-none fixed top-14 right-4 z-50 flex flex-col gap-2">
+          <AnimatePresence>
+            {state.toasts.map((toast) => (
+              <motion.div
+                key={toast.id}
+                initial={{ opacity: 0, x: 24, scale: 0.96 }}
+                animate={{ opacity: 1, x: 0, scale: 1 }}
+                exit={{ opacity: 0, x: 18, scale: 0.96 }}
+                className={`rounded-xl border px-3.5 py-2 text-xs font-medium shadow-xl backdrop-blur-xl ${
+                  toast.tone === 'error'
+                    ? 'border-rose-400/35 bg-rose-950/90 text-rose-100'
+                    : toast.tone === 'success'
+                      ? 'border-emerald-400/35 bg-emerald-950/90 text-emerald-100'
+                      : 'border-white/15 bg-[#151a27]/95 text-zinc-100'
+                }`}
+              >
+                {toast.message}
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        </div>
+      </div>
+    </MotionConfig>
+  );
+}

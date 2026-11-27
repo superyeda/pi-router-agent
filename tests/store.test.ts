@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig, saveConfig } from '../src/config/config.js';
 import { AuditRepo } from '../src/store/audit-repo.js';
 import { openDatabase } from '../src/store/db.js';
+import { JobRepo } from '../src/store/job-repo.js';
 import { SessionRepo } from '../src/store/session-repo.js';
 import { WorkspaceRepo } from '../src/store/workspace-repo.js';
 
@@ -122,6 +123,29 @@ describe('config & store layer', () => {
     const latestLog = auditRepo.getLatest();
     expect(latestLog?.fixed).toBe(true);
     expect(latestLog?.correctedAction).toBe('new');
+
+    // JobRepo 按 sessionId 顺序查询
+    const jobRepo = new JobRepo(db);
+    const j1 = jobRepo.create({
+      sessionId: 's02',
+      workspaceId: 'api-console',
+      prompt: '第一次任务',
+      logPath: '/tmp/j1.log',
+    });
+    const j2 = jobRepo.create({
+      sessionId: 's01',
+      workspaceId: 'api-console',
+      prompt: '其他会话任务',
+      logPath: '/tmp/j2.log',
+    });
+    const j3 = jobRepo.create({
+      sessionId: 's02',
+      workspaceId: 'api-console',
+      prompt: '第二次任务',
+      logPath: '/tmp/j3.log',
+    });
+    expect(j2.id).toBe('j02');
+    expect(jobRepo.listBySession('s02').map((j) => j.id)).toEqual([j1.id, j3.id]);
 
     db.close();
   });
