@@ -6,6 +6,7 @@ files:
   - out/**/*
   - package.json
 mac:
+  icon: build/icon.png
   category: public.app-category.developer-tools
   target:
     - dir

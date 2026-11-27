@@ -2,6 +2,13 @@ import { CornerDownLeft, FlaskConical, Sparkles, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import type { SessionCard, WorkspaceProfile } from '../../shared/ipc-types.js';
+import {
+  extractExplicitWorkspaceId,
+  getQuickQuery,
+  getQuickSuggestions,
+  insertQuickSuggestion,
+  type Suggestion,
+} from '../../shared/quick-suggestions.js';
 import type { DryRunResult } from '../store/useRouterStore.js';
 import { RoutingReceiptCard } from './RoutingReceiptCard.js';
 
@@ -16,13 +23,6 @@ interface CommandComposerProps {
   onSubmit: (prompt: string, opts?: { dryRun?: boolean }) => Promise<unknown>;
 }
 
-interface MentionOption {
-  token: string;
-  title: string;
-  subtitle: string;
-  kind: 'workspace' | 'session' | 'flag';
-}
-
 export function CommandComposer({
   workspaces,
   sessions,
@@ -34,109 +34,89 @@ export function CommandComposer({
   onSubmit,
 }: CommandComposerProps) {
   const [text, setText] = useState('');
+  const [caret, setCaret] = useState(0);
   const [dryRun, setDryRun] = useState(false);
   const [mentionIdx, setMentionIdx] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (externalDraft) {
-      setText((prev) => (prev.trim() ? `${externalDraft} ${prev}` : `${externalDraft} `));
+      setText((prev) => {
+        const next = prev.trim() ? `${externalDraft} ${prev}` : `${externalDraft} `;
+        setCaret(next.length);
+        return next;
+      });
+      setDismissed(true);
       onConsumeExternalDraft?.();
       textareaRef.current?.focus();
     }
   }, [externalDraft, onConsumeExternalDraft]);
 
-  // 检测末尾 @workspace 或 #session 自动补全
-  const mentionQuery = useMemo(() => {
-    const match = text.match(/(^|\s)([@#])([^\s]*)$/);
-    if (!match) return null;
-    return { trigger: match[2] as '@' | '#', query: (match[3] ?? '').toLowerCase() };
-  }, [text]);
+  // 检测光标处 @workspace 或 / / #session 自动补全
+  const mentionQuery = useMemo(
+    () => (dismissed ? null : getQuickQuery(text, caret)),
+    [dismissed, text, caret],
+  );
 
-  const mentionOptions = useMemo<MentionOption[]>(() => {
+  const mentionOptions = useMemo<Suggestion[]>(() => {
     if (!mentionQuery) return [];
-    const { trigger, query } = mentionQuery;
-    if (trigger === '@') {
-      return workspaces
-        .filter(
-          (w) =>
-            w.id.toLowerCase().includes(query) ||
-            w.name.toLowerCase().includes(query) ||
-            w.aliases.some((a) => a.toLowerCase().includes(query)),
-        )
-        .slice(0, 6)
-        .map((w) => ({
-          token: `@${w.id}`,
-          title: `@${w.id}`,
-          subtitle: w.description || w.gitBranch || w.path,
-          kind: 'workspace',
-        }));
-    }
+    const preferredWorkspaceId =
+      mentionQuery.trigger !== '@' ? extractExplicitWorkspaceId(text, workspaces) : null;
+    return getQuickSuggestions(mentionQuery, workspaces, sessions, preferredWorkspaceId);
+  }, [mentionQuery, text, workspaces, sessions]);
 
-    const base: MentionOption[] = [];
-    if ('new'.includes(query)) {
-      base.push({
-        token: '#new',
-        title: '#new',
-        subtitle: '强制开启全新会话（跳过复用）',
-        kind: 'flag',
-      });
-    }
-    const active = sessions
-      .filter(
-        (s) =>
-          s.status !== 'archived' &&
-          (s.id.toLowerCase().includes(query) ||
-            s.title.toLowerCase().includes(query) ||
-            s.workspaceId.toLowerCase().includes(query)),
-      )
-      .slice(0, 5)
-      .map((s) => ({
-        token: `#${s.id}`,
-        title: `#${s.id} · ${s.workspaceId}`,
-        subtitle: s.title,
-        kind: 'session' as const,
-      }));
-    return [...base, ...active];
-  }, [mentionQuery, workspaces, sessions]);
+  const activeIdx = Math.min(mentionIdx, Math.max(0, mentionOptions.length - 1));
 
-  useEffect(() => {
+  const applyMention = (option: Suggestion) => {
+    if (!mentionQuery) return;
+    const next = insertQuickSuggestion(text, mentionQuery, option);
+    setText(next.text);
+    setCaret(next.caret);
     setMentionIdx(0);
-  }, [mentionQuery?.trigger, mentionQuery?.query]);
-
-  const applyMention = (option: MentionOption) => {
-    setText((prev) => prev.replace(/([@#])([^\s]*)$/, `${option.token} `));
-    textareaRef.current?.focus();
+    setDismissed(true);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(next.caret, next.caret);
+    });
   };
 
   const handleSend = () => {
     const trimmed = text.trim();
     if (!trimmed) return;
     setText('');
+    setCaret(0);
+    setDismissed(false);
     void onSubmit(trimmed, { dryRun });
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (mentionOptions.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setMentionIdx((i) => (i + 1) % mentionOptions.length);
+        setMentionIdx((activeIdx + 1) % mentionOptions.length);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setMentionIdx((i) => (i - 1 + mentionOptions.length) % mentionOptions.length);
+        setMentionIdx((activeIdx - 1 + mentionOptions.length) % mentionOptions.length);
         return;
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
         e.preventDefault();
-        const picked = mentionOptions[mentionIdx];
+        const picked = mentionOptions[activeIdx];
         if (picked) applyMention(picked);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setDismissed(true);
         return;
       }
     }
 
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSend();
     }
@@ -190,10 +170,12 @@ export function CommandComposer({
           )}
         </AnimatePresence>
 
-        {/* @workspace / #session 自动补全菜单 */}
+        {/* @workspace / / 或 #session 自动补全菜单 */}
         <AnimatePresence>
           {mentionOptions.length > 0 && (
             <motion.div
+              role="listbox"
+              aria-label="派发候选"
               initial={{ opacity: 0, y: 6, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 4, scale: 0.98 }}
@@ -204,18 +186,20 @@ export function CommandComposer({
                 <button
                   key={opt.token}
                   type="button"
+                  role="option"
+                  aria-selected={idx === activeIdx}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     applyMention(opt);
                   }}
                   className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                    idx === mentionIdx
+                    idx === activeIdx
                       ? 'bg-indigo-500/20 text-white'
                       : 'text-zinc-300 hover:bg-white/[0.05]'
                   }`}
                 >
-                  <span className="font-mono font-semibold text-cyan-300">{opt.title}</span>
-                  <span className="truncate text-[11px] text-zinc-400">{opt.subtitle}</span>
+                  <span className="shrink-0 font-mono font-semibold text-cyan-300">{opt.label}</span>
+                  <span className="truncate text-[11px] text-zinc-400">{opt.detail}</span>
                 </button>
               ))}
             </motion.div>
@@ -234,9 +218,22 @@ export function CommandComposer({
             ref={textareaRef}
             rows={2}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              setCaret(e.target.selectionStart ?? e.target.value.length);
+              setMentionIdx(0);
+              setDismissed(false);
+            }}
+            onSelect={(e) => {
+              const pos = e.currentTarget.selectionStart ?? text.length;
+              if (pos !== caret) {
+                setCaret(pos);
+                setMentionIdx(0);
+                setDismissed(false);
+              }
+            }}
             onKeyDown={handleKeyDown}
-            placeholder="输入自然语言需求，支持 @项目名 / #s01 / #new（后台真并行，可连续派发）..."
+            placeholder="输入自然语言需求，支持 @项目名 · / 或 # 选会话与新建（后台真并行，可连续派发）..."
             className="ra-scroll max-h-36 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[13.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
           />
 
@@ -263,6 +260,7 @@ export function CommandComposer({
               ) : (
                 <span className="hidden sm:inline">
                   输入 <code className="font-mono text-zinc-400">@</code> 指定项目，
+                  <code className="font-mono text-zinc-400">/</code> 或{' '}
                   <code className="font-mono text-zinc-400">#</code> 指定会话
                 </span>
               )}

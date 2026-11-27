@@ -11,6 +11,7 @@ import type {
   PendingClarification,
   RoutingCandidate,
   RoutingDecision,
+  RouterMetricsRow,
   RoutingLogRecord,
   SessionCard,
   WorkspaceProfile,
@@ -30,6 +31,7 @@ export interface ToastNotice {
   id: string;
   tone: 'info' | 'success' | 'error';
   message: string;
+  sessionId?: string;
 }
 
 export interface RouterUiState {
@@ -38,6 +40,7 @@ export interface RouterUiState {
   sessions: SessionCard[];
   jobs: JobRecord[];
   auditLogs: RoutingLogRecord[];
+  routerMetrics: RouterMetricsRow[];
   stats: JobManagerStats;
   liveJobs: Record<string, LiveJobState>;
   routingByJobId: Record<string, JobRoutingMeta>;
@@ -82,6 +85,7 @@ export function useRouterStore() {
     sessions: [],
     jobs: [],
     auditLogs: [],
+    routerMetrics: [],
     stats: EMPTY_STATS,
     liveJobs: {},
     routingByJobId: {},
@@ -103,41 +107,86 @@ export function useRouterStore() {
   // 高频 text_delta 采用 requestAnimationFrame 批量合帧，保障 60/120fps 流畅度
   const deltaBufferRef = useRef<Map<string, string>>(new Map());
   const rafRef = useRef<number | null>(null);
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
-  const pushToast = useCallback((tone: ToastNotice['tone'], message: string) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
     setState((prev) => ({
       ...prev,
-      toasts: [...prev.toasts.slice(-3), { id, tone, message }],
+      toasts: prev.toasts.filter((t) => t.id !== id),
     }));
-    setTimeout(() => {
+  }, []);
+
+  const scheduleToastDismiss = useCallback(
+    (id: string, delayMs: number) => {
+      const existing = toastTimersRef.current.get(id);
+      if (existing) clearTimeout(existing);
+      toastTimersRef.current.set(
+        id,
+        setTimeout(() => {
+          toastTimersRef.current.delete(id);
+          setState((prev) => ({
+            ...prev,
+            toasts: prev.toasts.filter((t) => t.id !== id),
+          }));
+        }, delayMs),
+      );
+    },
+    [],
+  );
+
+  const pauseToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+  }, []);
+
+  const resumeToast = useCallback(
+    (id: string, hasAction: boolean) => {
+      scheduleToastDismiss(id, hasAction ? 4500 : 2500);
+    },
+    [scheduleToastDismiss],
+  );
+
+  const pushToast = useCallback(
+    (tone: ToastNotice['tone'], message: string, sessionId?: string) => {
+      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       setState((prev) => ({
         ...prev,
-        toasts: prev.toasts.filter((t) => t.id !== id),
+        toasts: [...prev.toasts.slice(-3), { id, tone, message, sessionId }],
       }));
-    }, 3600);
-  }, []);
+      scheduleToastDismiss(id, sessionId ? 7000 : 3600);
+    },
+    [scheduleToastDismiss],
+  );
 
   const applySnapshot = useCallback((snap: InitialSnapshot) => {
     setState((prev) => {
       const mergedRouting = { ...prev.routingByJobId };
-      for (const [id, live] of Object.entries(snap.liveJobs)) {
+      for (const [id, live] of Object.entries(snap.liveJobs ?? {})) {
         if (live.routing) mergedRouting[id] = live.routing;
       }
       return {
         ...prev,
         loading: false,
-        workspaces: snap.workspaces,
-        sessions: snap.sessions,
-        jobs: snap.jobs,
-        auditLogs: snap.auditLogs,
-        stats: snap.stats,
-        liveJobs: { ...prev.liveJobs, ...snap.liveJobs },
+        workspaces: Array.isArray(snap.workspaces) ? snap.workspaces : [],
+        sessions: Array.isArray(snap.sessions) ? snap.sessions : [],
+        jobs: Array.isArray(snap.jobs) ? snap.jobs : [],
+        auditLogs: Array.isArray(snap.auditLogs) ? snap.auditLogs : [],
+        routerMetrics: Array.isArray(snap.routerMetrics) ? snap.routerMetrics : [],
+        stats: snap.stats ?? EMPTY_STATS,
+        liveJobs: { ...prev.liveJobs, ...(snap.liveJobs ?? {}) },
         routingByJobId: mergedRouting,
-        pendingClarifications: snap.pendingClarifications,
-        routingInFlight: snap.routingInFlight,
-        quickLaunchShortcut: snap.quickLaunchShortcut,
-        carryOverTurnLimit: snap.carryOverTurnLimit,
+        pendingClarifications: Array.isArray(snap.pendingClarifications) ? snap.pendingClarifications : [],
+        routingInFlight: snap.routingInFlight ?? 0,
+        quickLaunchShortcut: snap.quickLaunchShortcut ?? prev.quickLaunchShortcut,
+        carryOverTurnLimit: snap.carryOverTurnLimit ?? prev.carryOverTurnLimit,
       };
     });
   }, []);
@@ -170,9 +219,16 @@ export function useRouterStore() {
   useEffect(() => {
     let active = true;
 
-    void window.routerDesktop.getSnapshot(true).then((snap) => {
-      if (active) applySnapshot(snap);
-    });
+    void window.routerDesktop
+      .getSnapshot(true)
+      .then((snap) => {
+        if (active) applySnapshot(snap);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setState((prev) => ({ ...prev, loading: false }));
+        pushToast('error', `初始化数据加载失败：${err instanceof Error ? err.message : String(err)}`);
+      });
 
     const flushDeltas = () => {
       rafRef.current = null;
@@ -200,6 +256,10 @@ export function useRouterStore() {
 
         case 'routing:state':
           setState((prev) => ({ ...prev, routingInFlight: event.payload.inFlight }));
+          break;
+
+        case 'routing:metrics':
+          setState((prev) => ({ ...prev, routerMetrics: event.payload }));
           break;
 
         case 'routing:receipt': {
@@ -320,6 +380,7 @@ export function useRouterStore() {
 
         case 'job:completed': {
           const { job, session, durationMs, reply } = event.payload;
+          pushToast('success', `任务已完成 · ${job.workspaceId} #${job.sessionId}`, job.sessionId);
           // 冲刷残留流式缓存
           const trailing = deltaBufferRef.current.get(job.id) ?? '';
           deltaBufferRef.current.delete(job.id);
@@ -356,6 +417,7 @@ export function useRouterStore() {
 
         case 'job:failed': {
           const { job, errorMessage, durationMs } = event.payload;
+          pushToast('error', `任务失败 · ${job.workspaceId} #${job.sessionId}`, job.sessionId);
           deltaBufferRef.current.delete(job.id);
           setState((prev) => {
             const cur = prev.liveJobs[job.id];
@@ -394,6 +456,10 @@ export function useRouterStore() {
       if (rafRef.current !== null) {
         window.cancelAnimationFrame(rafRef.current);
       }
+      for (const timer of toastTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      toastTimersRef.current.clear();
     };
   }, [applySnapshot, openSession, pushToast]);
 
@@ -497,5 +563,8 @@ export function useRouterStore() {
     loadSessionDetail,
     loadJobLogIfMissing,
     pushToast,
+    dismissToast,
+    pauseToast,
+    resumeToast,
   };
 }

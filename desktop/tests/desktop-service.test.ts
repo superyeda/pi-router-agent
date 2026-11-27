@@ -11,6 +11,7 @@ import {
   loadConfig,
   openDatabase,
   RouterDispatcher,
+  RouterMetricsRepo,
   type RouterRuntime,
   SessionRepo,
   WorkspaceRepo,
@@ -27,6 +28,7 @@ function createMockRuntime(tmpDir: string, llmOutput: Record<string, unknown>) {
   const sessionRepo = new SessionRepo(db);
   const auditRepo = new AuditRepo(db);
   const jobRepo = new JobRepo(db);
+  const routerMetricsRepo = new RouterMetricsRepo(db);
 
   const wsPath = path.join(tmpDir, 'demo-app');
   fs.mkdirSync(wsPath, { recursive: true });
@@ -47,7 +49,10 @@ function createMockRuntime(tmpDir: string, llmOutput: Record<string, unknown>) {
 
   const llmClient = {
     label: 'mock-llm',
-    async completeJson(_sys: string, user: string) {
+    async completeJson(_sys: string, user: string, reportUsage?: (usage: {
+      inputTokens: number; outputTokens: number; totalTokens: number;
+    }) => void) {
+      reportUsage?.({ inputTokens: 20, outputTokens: 5, totalTokens: 25 });
       if (user.includes('会话状态卡')) {
         return {
           title: '已完成测试任务',
@@ -90,6 +95,7 @@ function createMockRuntime(tmpDir: string, llmOutput: Record<string, unknown>) {
     auditRepo,
     llmClient,
     adapter,
+    routerMetricsRepo,
   );
 
   // 避免测试时覆盖我们手工插入的 workspace 缓存
@@ -102,6 +108,7 @@ function createMockRuntime(tmpDir: string, llmOutput: Record<string, unknown>) {
     sessionRepo,
     auditRepo,
     jobRepo,
+    routerMetricsRepo,
     llmClient,
     adapter,
     dispatcher,
@@ -125,10 +132,11 @@ describe('RouterDesktopService', () => {
     tmpDirs.push(tmp);
     const runtime = createMockRuntime(tmp, {});
     const events: DesktopEvent[] = [];
+    const notifications: unknown[] = [];
 
     const service = new RouterDesktopService(
       runtime,
-      { onEvent: (e) => events.push(e) },
+      { onEvent: (e) => events.push(e), onNotify: (notice) => notifications.push(notice) },
       {
         dbPath: ':memory:',
         logsDir: path.join(tmp, 'logs'),
@@ -136,7 +144,7 @@ describe('RouterDesktopService', () => {
       },
     );
 
-    const res = await service.submitPrompt({ prompt: '@demo-app #new 帮我加个健康检查接口' });
+    const res = await service.submitPrompt({ prompt: '@demo-app /new 帮我加个健康检查接口', sourceWindow: 'quick' });
     expect(res.accepted).toBe(true);
 
     // 等待异步任务完成
@@ -148,7 +156,10 @@ describe('RouterDesktopService', () => {
       check();
     });
 
-    expect(events.some((e) => e.type === 'routing:receipt')).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'routing:receipt', payload: expect.objectContaining({ sourceWindow: 'quick' }),
+    }));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'routing:metrics' }));
     expect(events.some((e) => e.type === 'job:tool_start')).toBe(true);
     expect(events.some((e) => e.type === 'job:tool_end')).toBe(true);
     expect(events.some((e) => e.type === 'job:text_delta')).toBe(true);
@@ -156,6 +167,8 @@ describe('RouterDesktopService', () => {
     const snap = service.getSnapshot(true);
     expect(snap.sessions.length).toBe(1);
     const sid = snap.sessions[0]!.id;
+    expect(snap.routerMetrics).toMatchObject([{ kind: 'session_card', calls: 1, totalTokens: 25 }]);
+    expect(notifications).toMatchObject([{ kind: 'completed', sessionId: sid }]);
     const sessionData = service.getSessionJobs(sid);
     expect(sessionData.jobs.length).toBe(1);
     const parsed = sessionData.logs[sessionData.jobs[0]!.id];
@@ -205,6 +218,7 @@ describe('RouterDesktopService', () => {
     expect(clarifyEvt?.type).toBe('clarification:required');
     if (clarifyEvt?.type !== 'clarification:required') throw new Error('expected clarify');
     expect(service.getPendingClarificationCount()).toBe(1);
+    expect(service.getSnapshot().routerMetrics).toMatchObject([{ kind: 'routing', calls: 1, totalTokens: 25 }]);
 
     const picked = clarifyEvt.payload.decision.candidates[0]!;
     const resolved = service.resolveClarification({

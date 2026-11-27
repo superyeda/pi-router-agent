@@ -6,6 +6,7 @@ import type {
   RoutingLogRecord,
   SessionCard,
   WorkspaceProfile,
+  RouterMetricsRow,
 } from 'pi-router-agent/core';
 
 export type {
@@ -16,6 +17,7 @@ export type {
   RoutingLogRecord,
   SessionCard,
   WorkspaceProfile,
+  RouterMetricsRow,
 };
 
 export interface ToolStep {
@@ -84,6 +86,7 @@ export interface InitialSnapshot {
   sessions: SessionCard[];
   jobs: JobRecord[];
   auditLogs: RoutingLogRecord[];
+  routerMetrics: RouterMetricsRow[];
   stats: JobManagerStats;
   liveJobs: Record<string, LiveJobState>;
   pendingClarifications: PendingClarification[];
@@ -126,6 +129,7 @@ export interface FixTargetRequest {
 export type DesktopEvent =
   | { type: 'snapshot:sync'; payload: InitialSnapshot }
   | { type: 'routing:state'; payload: { inFlight: number } }
+  | { type: 'routing:metrics'; payload: RouterMetricsRow[] }
   | {
       type: 'routing:receipt';
       payload: {
@@ -133,6 +137,7 @@ export type DesktopEvent =
         session: SessionCard;
         workspace: WorkspaceProfile;
         routing: JobRoutingMeta;
+        sourceWindow: 'main' | 'quick';
       };
     }
   | { type: 'routing:error'; payload: { prompt: string; message: string; sourceWindow: 'main' | 'quick' } }

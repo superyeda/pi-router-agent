@@ -2,11 +2,13 @@ import path from 'node:path';
 import {
   app,
   BrowserWindow,
+  dialog,
   globalShortcut,
   Menu,
   nativeImage,
   Notification,
   screen,
+  shell,
   Tray,
 } from 'electron';
 import { createRuntime } from 'pi-router-agent/core';
@@ -22,6 +24,18 @@ let quickWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let service: RouterDesktopService | null = null;
 let isQuitting = false;
+let unreadCompletions = 0;
+let latestCompletedSessionId: string | undefined;
+const notifications = new Set<Notification>();
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    openMainWindow();
+  });
+}
 
 /**
  * 使用 SVG DataURL 动态生成 macOS 菜单栏 Template 图标（18x18 极简路由节点符号），
@@ -56,13 +70,9 @@ function updateTrayDisplay(): void {
   const runningCount = stats.running.length;
   const queuedCount = stats.queued.length;
 
-  if (clarifyCount > 0) {
-    tray.setTitle(` ${clarifyCount}?`);
-  } else if (runningCount > 0) {
-    tray.setTitle(` ${runningCount}⚡`);
-  } else {
-    tray.setTitle('');
-  }
+  const badge = clarifyCount > 0 ? `${clarifyCount}?` : runningCount > 0 ? `${runningCount}⚡` : '';
+  const title = [badge, unreadCompletions > 0 ? `${unreadCompletions}✓` : ''].filter(Boolean).join(' ');
+  tray.setTitle(title ? ` ${title}` : '');
 
   const statusLine =
     runningCount > 0 || queuedCount > 0
@@ -73,6 +83,10 @@ function updateTrayDisplay(): void {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: statusLine, enabled: false },
+      ...(unreadCompletions > 0 ? [{
+        label: `${unreadCompletions} 项新完成任务 · 查看最新会话`,
+        click: () => openMainWindow(latestCompletedSessionId),
+      }] : []),
       { type: 'separator' },
       {
         label: '快速派发需求 (⌘⇧R)',
@@ -99,6 +113,15 @@ function updateTrayDisplay(): void {
       },
     ]),
   );
+}
+
+function clearUnreadCompletions(): void {
+  if (unreadCompletions === 0) return;
+  unreadCompletions = 0;
+  if (process.platform === 'darwin') {
+    app.dock?.setBadge('');
+  }
+  updateTrayDisplay();
 }
 
 function createMainWindow(): BrowserWindow {
@@ -129,9 +152,26 @@ function createMainWindow(): BrowserWindow {
     void win.loadFile(path.join(__dirname, '../renderer/index.html'));
   }
 
-  win.once('ready-to-show', () => {
+  let shown = false;
+  const ensureShown = () => {
+    if (shown || win.isDestroyed()) return;
+    shown = true;
     win.show();
+  };
+
+  win.once('ready-to-show', ensureShown);
+  const showFallbackTimer = setTimeout(ensureShown, 2500);
+  win.once('closed', () => clearTimeout(showFallbackTimer));
+
+  win.webContents.on('did-fail-load', (_evt, errorCode, errorDescription, validatedURL) => {
+    console.error(`Router-Agent main window failed to load (${errorCode}): ${errorDescription} [${validatedURL}]`);
+    ensureShown();
   });
+  win.webContents.on('render-process-gone', (_evt, details) => {
+    console.error('Router-Agent renderer process gone:', details.reason, details.exitCode);
+  });
+
+  win.on('focus', clearUnreadCompletions);
 
   // 关闭主窗口时隐藏到菜单栏常驻，而非退出后台任务调度器
   win.on('close', (evt) => {
@@ -189,13 +229,21 @@ function openMainWindow(focusSessionId?: string): void {
   if (mainWindow.isMinimized()) {
     mainWindow.restore();
   }
+  if (process.platform === 'darwin') {
+    app.show();
+    app.focus({ steal: true });
+  }
   mainWindow.show();
   mainWindow.focus();
+  clearUnreadCompletions();
   if (focusSessionId) {
-    mainWindow.webContents.send('ra:event', {
+    const contents = mainWindow.webContents;
+    const focusSession = () => contents.send('ra:event', {
       type: 'ui:focus_session',
       payload: { sessionId: focusSessionId },
     } satisfies DesktopEvent);
+    if (contents.isLoadingMainFrame()) contents.once('did-finish-load', focusSession);
+    else focusSession();
   }
 }
 
@@ -239,61 +287,92 @@ function setupTray(): void {
   updateTrayDisplay();
 }
 
-app.whenReady().then(() => {
-  hydrateMacOsPath();
+if (gotSingleInstanceLock) {
+  app.whenReady().then(() => {
+    hydrateMacOsPath();
 
-  const runtime = createRuntime();
-  service = new RouterDesktopService(
-    runtime,
-    {
-      onEvent(event) {
-        broadcastEvent(event);
-        if (
-          event.type === 'stats:changed' ||
-          event.type === 'clarification:required' ||
-          event.type === 'clarification:resolved'
-        ) {
-          updateTrayDisplay();
-        }
+    const runtime = createRuntime();
+    service = new RouterDesktopService(
+      runtime,
+      {
+        onEvent(event) {
+          broadcastEvent(event);
+          if (
+            event.type === 'stats:changed' ||
+            event.type === 'clarification:required' ||
+            event.type === 'clarification:resolved'
+          ) {
+            updateTrayDisplay();
+          }
+        },
+        onNotify(payload) {
+          const mainFocused = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused());
+          if (payload.kind === 'completed' || payload.kind === 'failed') {
+            if (mainFocused && payload.kind === 'completed') return;
+            if (!mainFocused) {
+              unreadCompletions += 1;
+              latestCompletedSessionId = payload.sessionId;
+              updateTrayDisplay();
+              if (process.platform === 'darwin') {
+                app.dock?.setBadge(String(unreadCompletions));
+                app.dock?.bounce(payload.kind === 'failed' ? 'critical' : 'informational');
+              }
+            }
+          }
+          if (!Notification.isSupported()) {
+            if (!mainFocused) shell.beep();
+            return;
+          }
+
+          try {
+            const notif = new Notification({ title: payload.title, body: payload.body });
+            const release = () => notifications.delete(notif);
+            notif.on('close', release);
+            notif.on('failed', (_event, error) => {
+              release();
+              console.warn('Router-Agent notification failed:', error);
+              if (!mainFocused) shell.beep();
+            });
+            notif.on('click', () => {
+              release();
+              openMainWindow(payload.sessionId);
+            });
+            notifications.add(notif);
+            if (notifications.size > 20) notifications.delete(notifications.values().next().value!);
+            notif.show();
+          } catch (error) {
+            console.warn('Router-Agent notification failed:', error);
+            if (!mainFocused) shell.beep();
+          }
+        },
       },
-      onNotify(payload) {
-        if (!Notification.isSupported()) return;
-        // 主窗口在前台且为完成通知时不必重复弹窗，歧义确认与失败始终提醒
-        const mainFocused = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused());
-        if (mainFocused && payload.kind === 'completed') return;
+      { quickLaunchShortcut: QUICK_LAUNCH_SHORTCUT },
+    );
 
-        const notif = new Notification({
-          title: payload.title,
-          body: payload.body,
-          silent: payload.kind === 'completed',
-        });
-        notif.on('click', () => {
-          openMainWindow(payload.sessionId);
-        });
-        notif.show();
-      },
-    },
-    { quickLaunchShortcut: QUICK_LAUNCH_SHORTCUT },
-  );
+    registerIpcHandlers(service, {
+      openMainWindow,
+      hideQuickWindow,
+      resizeQuickWindow,
+    });
 
-  registerIpcHandlers(service, {
-    openMainWindow,
-    hideQuickWindow,
-    resizeQuickWindow,
+    mainWindow = createMainWindow();
+    quickWindow = createQuickWindow();
+    setupTray();
+
+    globalShortcut.register(QUICK_LAUNCH_SHORTCUT, () => {
+      toggleQuickWindow();
+    });
+
+    app.on('activate', () => {
+      openMainWindow();
+    });
+  }).catch((err: unknown) => {
+    const message = err instanceof Error ? err.stack || err.message : String(err);
+    console.error('Router-Agent startup failed:', message);
+    dialog.showErrorBox('Router-Agent 启动失败', message);
+    app.quit();
   });
-
-  mainWindow = createMainWindow();
-  quickWindow = createQuickWindow();
-  setupTray();
-
-  globalShortcut.register(QUICK_LAUNCH_SHORTCUT, () => {
-    toggleQuickWindow();
-  });
-
-  app.on('activate', () => {
-    openMainWindow();
-  });
-});
+}
 
 app.on('before-quit', () => {
   isQuitting = true;

@@ -69,6 +69,7 @@ export class RouterDesktopService {
   private readonly quickLaunchShortcut: string;
   private readonly dbPath: string;
   private readonly configPath: string;
+  private readonly unsubscribeMetrics: () => void;
 
   constructor(
     private readonly runtime: RouterRuntime,
@@ -201,6 +202,10 @@ export class RouterDesktopService {
       options?.logsDir,
     );
 
+    this.unsubscribeMetrics = this.runtime.routerMetricsRepo.subscribe(() => {
+      this.emit({ type: 'routing:metrics', payload: this.runtime.routerMetricsRepo.summarize() });
+    });
+
     // 首次启动做一次工作区缓存刷新
     try {
       this.runtime.dispatcher.refreshWorkspaces(false);
@@ -232,6 +237,7 @@ export class RouterDesktopService {
       sessions,
       jobs,
       auditLogs,
+      routerMetrics: this.runtime.routerMetricsRepo.summarize(),
       stats: this.jobManager.getStats(),
       liveJobs: liveJobsRecord,
       pendingClarifications: Array.from(this.pendingClarifications.values()).map((e) => e.item),
@@ -324,10 +330,6 @@ export class RouterDesktopService {
         this.markSelfWrite();
         const { job } = this.jobManager.enqueue(plan);
 
-        // 确保 liveJobs 已带路由元数据
-        const live = this.ensureLiveJob(job, plan, 'queued');
-        live.routing = routingMeta;
-
         this.emit({
           type: 'routing:receipt',
           payload: {
@@ -335,6 +337,7 @@ export class RouterDesktopService {
             session: plan.session,
             workspace: plan.workspace,
             routing: routingMeta,
+            sourceWindow,
           },
         });
       } catch (err) {
@@ -392,9 +395,6 @@ export class RouterDesktopService {
     };
     this.pendingPlanMeta.set(plan, routingMeta);
     const { job } = this.jobManager.enqueue(plan);
-    const live = this.ensureLiveJob(job, plan, 'queued');
-    live.routing = routingMeta;
-
     this.emit({
       type: 'routing:receipt',
       payload: {
@@ -402,6 +402,7 @@ export class RouterDesktopService {
         session: plan.session,
         workspace: plan.workspace,
         routing: routingMeta,
+        sourceWindow: 'main',
       },
     });
 
@@ -478,6 +479,7 @@ export class RouterDesktopService {
   }
 
   dispose(): void {
+    this.unsubscribeMetrics();
     if (this.syncTimer) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;

@@ -1,3 +1,4 @@
+import { X } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { useMemo, useState } from 'react';
 import type { JobRecord } from '../shared/ipc-types.js';
@@ -6,6 +7,7 @@ import { CommandComposer } from './components/CommandComposer.js';
 import { DoctorDrawer } from './components/DoctorDrawer.js';
 import { FixModal } from './components/FixModal.js';
 import { MissionFeed } from './components/MissionFeed.js';
+import { RouterMetrics } from './components/RouterMetrics.js';
 import { SessionDetail } from './components/SessionDetail.js';
 import { Sidebar } from './components/Sidebar.js';
 import { TitleBar } from './components/TitleBar.js';
@@ -28,6 +30,9 @@ export function App() {
     refreshWorkspaces,
     archiveSession,
     attachSession,
+    dismissToast,
+    pauseToast,
+    resumeToast,
   } = useRouterStore();
 
   const [doctorOpen, setDoctorOpen] = useState(false);
@@ -106,6 +111,7 @@ export function App() {
           />
 
           <main className="flex min-w-0 flex-1 flex-col">
+            <RouterMetrics rows={state.routerMetrics} />
             {activeView === 'feed' && (
               <MissionFeed
                 jobs={state.jobs}
@@ -184,7 +190,12 @@ export function App() {
         <DoctorDrawer open={doctorOpen} onClose={() => setDoctorOpen(false)} />
 
         {/* 轻量右上角 Toast 反馈 */}
-        <div className="pointer-events-none fixed top-14 right-4 z-50 flex flex-col gap-2">
+        <div
+          role="region"
+          aria-label="任务通知"
+          aria-live="polite"
+          className="pointer-events-none fixed top-14 right-4 z-50 flex flex-col gap-2"
+        >
           <AnimatePresence>
             {state.toasts.map((toast) => (
               <motion.div
@@ -192,7 +203,15 @@ export function App() {
                 initial={{ opacity: 0, x: 24, scale: 0.96 }}
                 animate={{ opacity: 1, x: 0, scale: 1 }}
                 exit={{ opacity: 0, x: 18, scale: 0.96 }}
-                className={`rounded-xl border px-3.5 py-2 text-xs font-medium shadow-xl backdrop-blur-xl ${
+                onMouseEnter={() => pauseToast(toast.id)}
+                onMouseLeave={() => resumeToast(toast.id, Boolean(toast.sessionId))}
+                onFocusCapture={() => pauseToast(toast.id)}
+                onBlurCapture={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    resumeToast(toast.id, Boolean(toast.sessionId));
+                  }
+                }}
+                className={`pointer-events-auto flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-xl backdrop-blur-xl ${
                   toast.tone === 'error'
                     ? 'border-rose-400/35 bg-rose-950/90 text-rose-100'
                     : toast.tone === 'success'
@@ -200,7 +219,28 @@ export function App() {
                       : 'border-white/15 bg-[#151a27]/95 text-zinc-100'
                 }`}
               >
-                {toast.message}
+                {toast.sessionId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openSession(toast.sessionId!);
+                      dismissToast(toast.id);
+                    }}
+                    className="text-left hover:underline"
+                  >
+                    {toast.message} · 查看会话
+                  </button>
+                ) : (
+                  <span>{toast.message}</span>
+                )}
+                <button
+                  type="button"
+                  aria-label="关闭通知"
+                  onClick={() => dismissToast(toast.id)}
+                  className="rounded p-0.5 text-current/70 transition-colors hover:bg-white/10 hover:text-current"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </motion.div>
             ))}
           </AnimatePresence>

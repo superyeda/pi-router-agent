@@ -12,7 +12,16 @@ import type {
   DesktopEvent,
   PendingClarification,
   RoutingCandidate,
+  SessionCard,
+  WorkspaceProfile,
 } from '../shared/ipc-types.js';
+import {
+  extractExplicitWorkspaceId,
+  getQuickQuery,
+  getQuickSuggestions,
+  insertQuickSuggestion,
+  type Suggestion,
+} from '../shared/quick-suggestions.js';
 import { getActionLabel } from './lib/format.js';
 
 interface QuickReceipt {
@@ -29,40 +38,73 @@ export function QuickLaunchApp() {
   const [receipt, setReceipt] = useState<QuickReceipt | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [clarify, setClarify] = useState<PendingClarification | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceProfile[]>([]);
+  const [sessions, setSessions] = useState<SessionCard[]>([]);
+  const [caret, setCaret] = useState(0);
+  const [selected, setSelected] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const query = !routing && !clarify && !receipt && !dismissed ? getQuickQuery(text, caret) : null;
+  const preferredWorkspaceId = query && query.trigger !== '@' ? extractExplicitWorkspaceId(text, workspaces) : null;
+  const suggestions = query ? getQuickSuggestions(query, workspaces, sessions, preferredWorkspaceId) : [];
+  const activeIndex = Math.min(selected, suggestions.length - 1);
+  const menuOpen = suggestions.length > 0;
 
   // 根据当前展开内容动态平滑调整悬浮窗高度
   useEffect(() => {
     let targetHeight = 104;
     if (clarify) {
       targetHeight = Math.min(440, 170 + clarify.decision.candidates.length * 64);
-    } else if (receipt || errorMsg) {
-      targetHeight = 166;
+    } else {
+      if (receipt || errorMsg) targetHeight = 166;
+      if (suggestions.length > 0) targetHeight += suggestions.length * 34 + 12;
     }
     void window.routerDesktop.resizeQuickWindow(targetHeight);
-  }, [clarify, receipt, errorMsg]);
+  }, [clarify, receipt, errorMsg, suggestions.length]);
 
-  // 每次显示聚焦输入框
+  // Refresh candidates when reopened, including changes from the terminal.
   useEffect(() => {
+    let generation = 0;
     const onFocus = () => {
       inputRef.current?.focus();
+      setDismissed(false);
+      const version = ++generation;
+      void window.routerDesktop.getSnapshot(false).then((snap) => {
+        if (version !== generation) return;
+        setWorkspaces(snap.workspaces);
+        setSessions(snap.sessions);
+      }).catch(() => { /* Free-form input remains available. */ });
     };
     window.addEventListener('focus', onFocus);
-    inputRef.current?.focus();
-    return () => window.removeEventListener('focus', onFocus);
+    onFocus();
+    return () => {
+      generation++;
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   useEffect(() => {
     const unsub = window.routerDesktop.onEvent((evt: DesktopEvent) => {
-      if (evt.type === 'clarification:required' && evt.payload.sourceWindow === 'quick') {
+      if (evt.type === 'snapshot:sync') {
+        setWorkspaces(evt.payload.workspaces);
+        setSessions(evt.payload.sessions);
+      } else if (evt.type === 'clarification:required' && evt.payload.sourceWindow === 'quick') {
         setRouting(false);
         setErrorMsg(null);
         setReceipt(null);
         setClarify(evt.payload);
       } else if (evt.type === 'clarification:resolved') {
         setClarify((cur) => (cur?.id === evt.payload.clarifyId ? null : cur));
+      } else if (evt.type === 'job:completed' && evt.payload.session) {
+        const session = evt.payload.session;
+        setSessions((prev) => [session, ...prev.filter((s) => s.id !== session.id)]);
       } else if (evt.type === 'routing:receipt') {
+        const { session, workspace, sourceWindow } = evt.payload;
+        setSessions((prev) => [session, ...prev.filter((s) => s.id !== session.id)]);
+        setWorkspaces((prev) => prev.some((ws) => ws.id === workspace.id) ? prev : [...prev, workspace]);
+        if (sourceWindow !== 'quick') return;
         setRouting(false);
         setClarify(null);
         setErrorMsg(null);
@@ -80,6 +122,7 @@ export function QuickLaunchApp() {
         }, 1250);
       } else if (evt.type === 'routing:error' && evt.payload.sourceWindow === 'quick') {
         setRouting(false);
+        setText((draft) => draft || evt.payload.prompt);
         setErrorMsg(evt.payload.message);
       }
     });
@@ -89,30 +132,73 @@ export function QuickLaunchApp() {
     };
   }, []);
 
-  const handleSubmit = () => {
+  const applySuggestion = (option: Suggestion) => {
+    if (!query) return;
+    const next = insertQuickSuggestion(text, query, option);
+    setText(next.text);
+    setCaret(next.caret);
+    setSelected(0);
+    setDismissed(true);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(next.caret, next.caret);
+    });
+  };
+
+  const handleSubmit = async () => {
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed || routing || clarify) return;
     setText('');
+    setCaret(0);
     setErrorMsg(null);
     setReceipt(null);
     setRouting(true);
-    void window.routerDesktop.submitPrompt({
-      prompt: trimmed,
-      sourceWindow: 'quick',
-    });
+    try {
+      const response = await window.routerDesktop.submitPrompt({ prompt: trimmed, sourceWindow: 'quick' });
+      if (!response.accepted) throw new Error(response.error ?? '未能派发任务');
+    } catch (error) {
+      setRouting(false);
+      setErrorMsg(error instanceof Error ? error.message : String(error));
+      setText(trimmed);
+    }
   };
 
   const handleResolveClarify = (candidate: RoutingCandidate | null) => {
     if (!clarify) return;
     const id = clarify.id;
     setClarify(null);
-    void window.routerDesktop.resolveClarification({ clarifyId: id, candidate });
+    setRouting(Boolean(candidate));
+    void window.routerDesktop.resolveClarification({ clarifyId: id, candidate }).then(({ ok }) => {
+      if (!ok) setRouting(false);
+    }).catch((error) => {
+      setRouting(false);
+      setErrorMsg(String(error));
+    });
     if (!candidate) {
       void window.routerDesktop.hideQuickWindow();
     }
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (menuOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const step = e.key === 'ArrowDown' ? 1 : -1;
+        setSelected((activeIndex + step + suggestions.length) % suggestions.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        applySuggestion(suggestions[activeIndex]!);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setDismissed(true);
+        return;
+      }
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       if (clarify) {
@@ -122,9 +208,9 @@ export function QuickLaunchApp() {
       }
       return;
     }
-    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter') {
       e.preventDefault();
-      handleSubmit();
+      void handleSubmit();
     }
   };
 
@@ -153,10 +239,32 @@ export function QuickLaunchApp() {
               ref={inputRef}
               type="text"
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              role="combobox"
+              aria-label="快速派发需求"
+              aria-autocomplete="list"
+              aria-expanded={menuOpen}
+              aria-controls={menuOpen ? 'quick-suggestions' : undefined}
+              aria-activedescendant={menuOpen ? `quick-option-${activeIndex}` : undefined}
+              onChange={(e) => {
+                if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+                setReceipt(null);
+                setErrorMsg(null);
+                setText(e.target.value);
+                setCaret(e.target.selectionStart ?? e.target.value.length);
+                setSelected(0);
+                setDismissed(false);
+              }}
+              onSelect={(e) => {
+                const position = e.currentTarget.selectionStart ?? text.length;
+                if (position !== caret) {
+                  setCaret(position);
+                  setSelected(0);
+                  setDismissed(false);
+                }
+              }}
               onKeyDown={handleKeyDown}
-              placeholder="快速派发需求到对应工作区...（支持 @项目名 / #s01）"
-              className="flex-1 bg-transparent text-[15px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+              placeholder="输入需求，@ 选项目 · / 或 # 选会话"
+              className="min-w-0 flex-1 bg-transparent text-[15px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
             />
 
             <button
@@ -174,13 +282,35 @@ export function QuickLaunchApp() {
 
             <button
               type="button"
-              disabled={!text.trim()}
-              onClick={handleSubmit}
+              aria-label="派发任务"
+              disabled={!text.trim() || routing || Boolean(clarify)}
+              onClick={() => void handleSubmit()}
               className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-500/85 px-2.5 text-xs font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-35"
             >
               <CornerDownLeft className="h-3.5 w-3.5" />
             </button>
           </div>
+
+          {menuOpen && (
+            <div id="quick-suggestions" role="listbox" aria-label="派发候选" className="shrink-0 border-t border-white/[0.08] px-2 py-1">
+              {suggestions.map((option, index) => (
+                <div
+                  key={option.token}
+                  id={`quick-option-${index}`}
+                  role="option"
+                  aria-selected={index === activeIndex}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => applySuggestion(option)}
+                  className={`flex h-[34px] cursor-pointer items-center gap-3 rounded-lg px-2 text-xs ${
+                    index === activeIndex ? 'bg-indigo-500/20' : 'hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <span className="shrink-0 font-mono font-medium text-cyan-300">{option.label}</span>
+                  <span className="truncate text-zinc-400">{option.detail}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* 状态回执 / 错误 / 原地歧义候选展开 */}
           <AnimatePresence mode="wait">
@@ -274,7 +404,7 @@ export function QuickLaunchApp() {
 
           {!clarify && !receipt && !errorMsg && (
             <div className="flex items-center justify-between border-t border-white/[0.05] px-4 py-1.5 text-[10.5px] text-zinc-500">
-              <span>Enter 派发 · Esc 隐藏</span>
+              <span>{menuOpen ? '↑↓ 导航 · Enter / Tab 选择 · Esc 收起' : 'Enter 派发 · Esc 隐藏'}</span>
               <span>高置信直发后台 · 歧义自动展开确认</span>
             </div>
           )}

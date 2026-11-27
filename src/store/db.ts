@@ -60,6 +60,17 @@ CREATE TABLE IF NOT EXISTS routing_logs (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS router_model_calls (
+  kind TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT '',
+  failed INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  total_tokens INTEGER,
+  created_at TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
   seq INTEGER NOT NULL UNIQUE,
@@ -88,5 +99,20 @@ export function openDatabase(dbPath = getDbPath()): RouterDb {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA_SQL);
+  ensureRouterMetricsColumns(db);
   return db;
+}
+
+function ensureRouterMetricsColumns(db: RouterDb): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(router_model_calls)').all() as Array<{ name: string }>).map(
+      (col) => col.name,
+    ),
+  );
+  if (!columns.has('model')) {
+    db.exec("ALTER TABLE router_model_calls ADD COLUMN model TEXT NOT NULL DEFAULT ''");
+  }
+  if (!columns.has('created_at')) {
+    db.exec("ALTER TABLE router_model_calls ADD COLUMN created_at TEXT NOT NULL DEFAULT ''");
+  }
 }

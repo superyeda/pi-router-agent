@@ -1,9 +1,38 @@
 import { spawn } from 'node:child_process';
+import { JsonlFramer } from '../adapters/jsonl-framer.js';
 import type { AppConfig } from '../config/config.js';
+
+export interface RouterTokenUsage {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+}
+
+type ReportUsage = (usage: RouterTokenUsage) => void;
 
 export interface RouterLlmClient {
   readonly label: string;
-  completeJson(systemPrompt: string, userPrompt: string): Promise<unknown>;
+  completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown>;
+}
+
+function tokenCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function normalizeUsage(input: unknown, output: unknown, total?: unknown): RouterTokenUsage {
+  const inputTokens = tokenCount(input);
+  const outputTokens = tokenCount(output);
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: tokenCount(total) ?? (inputTokens !== null && outputTokens !== null
+      ? inputTokens + outputTokens : null),
+  };
+}
+
+function withExtraTokens(base: unknown, ...extras: unknown[]): number | null {
+  const count = tokenCount(base);
+  return count === null ? null : count + extras.reduce<number>((sum, value) => sum + (tokenCount(value) ?? 0), 0);
 }
 
 export function extractJsonObject(rawText: string): unknown {
@@ -35,7 +64,7 @@ class OpenAiCompatibleClient implements RouterLlmClient {
     this.label = `openai:${model}`;
   }
 
-  async completeJson(systemPrompt: string, userPrompt: string): Promise<unknown> {
+  async completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown> {
     const url = `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const res = await fetch(url, {
       method: 'POST',
@@ -62,7 +91,12 @@ class OpenAiCompatibleClient implements RouterLlmClient {
 
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
+    if (data.usage) {
+      const { prompt_tokens, completion_tokens, total_tokens } = data.usage;
+      reportUsage?.(normalizeUsage(prompt_tokens, completion_tokens, total_tokens));
+    }
     const content = data.choices?.[0]?.message?.content;
     if (!content) {
       throw new Error('OpenAI-compatible API 返回空内容');
@@ -82,7 +116,7 @@ class GeminiRestClient implements RouterLlmClient {
     this.label = `gemini:${model}`;
   }
 
-  async completeJson(systemPrompt: string, userPrompt: string): Promise<unknown> {
+  async completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown> {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
     const res = await fetch(url, {
       method: 'POST',
@@ -105,7 +139,17 @@ class GeminiRestClient implements RouterLlmClient {
 
     const data = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        thoughtsTokenCount?: number;
+        totalTokenCount?: number;
+      };
     };
+    if (data.usageMetadata) {
+      const { promptTokenCount, candidatesTokenCount, thoughtsTokenCount, totalTokenCount } = data.usageMetadata;
+      reportUsage?.(normalizeUsage(promptTokenCount, withExtraTokens(candidatesTokenCount, thoughtsTokenCount), totalTokenCount));
+    }
     const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
     if (!text) {
       throw new Error('Gemini API 返回空内容');
@@ -125,7 +169,7 @@ class AnthropicRestClient implements RouterLlmClient {
     this.label = `anthropic:${model}`;
   }
 
-  async completeJson(systemPrompt: string, userPrompt: string): Promise<unknown> {
+  async completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown> {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
@@ -150,7 +194,12 @@ class AnthropicRestClient implements RouterLlmClient {
 
     const data = (await res.json()) as {
       content?: Array<{ type?: string; text?: string }>;
+      usage?: { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number };
     };
+    if (data.usage) {
+      const { input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens } = data.usage;
+      reportUsage?.(normalizeUsage(withExtraTokens(input_tokens, cache_creation_input_tokens, cache_read_input_tokens), output_tokens));
+    }
     const text = data.content?.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('') ?? '';
     if (!text) {
       throw new Error('Anthropic API 返回空内容');
@@ -166,7 +215,7 @@ export function buildPiStatelessArgs(options: {
   thinking?: string;
 }): string[] {
   const args = [
-    '--print',
+    '--mode', 'json',
     '--no-session',
     '--no-tools',
     '--no-extensions',
@@ -186,6 +235,17 @@ export function buildPiStatelessArgs(options: {
   return args;
 }
 
+interface PiMessageEvent {
+  type?: string;
+  message?: {
+    role?: string;
+    content?: Array<{ type?: string; text?: string }>;
+    stopReason?: string;
+    errorMessage?: string;
+    usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number };
+  };
+}
+
 class PiStatelessClient implements RouterLlmClient {
   readonly label: string;
 
@@ -198,7 +258,7 @@ class PiStatelessClient implements RouterLlmClient {
     this.label = model ? `pi-cli:${model}` : 'pi-cli:default';
   }
 
-  async completeJson(systemPrompt: string, userPrompt: string): Promise<unknown> {
+  async completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown> {
     const args = buildPiStatelessArgs({
       systemPrompt,
       userPrompt,
@@ -212,30 +272,68 @@ class PiStatelessClient implements RouterLlmClient {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
-      let stdout = '';
+      const framer = new JsonlFramer();
+      let text = '';
+      let messageError = '';
       let stderr = '';
+      let usage: RouterTokenUsage | undefined;
+      let settled = false;
+      const sum = (a: number | null, b: number | null) => a === null || b === null ? null : a + b;
+      const consume = (lines: string[]) => {
+        for (const line of lines) {
+          try {
+            const event = JSON.parse(line) as PiMessageEvent | null;
+            const msg = event?.message;
+            if (event?.type !== 'message_end' || msg?.role !== 'assistant') continue;
+            text = Array.isArray(msg.content)
+              ? msg.content.filter((part) => part?.type === 'text').map((part) => part.text ?? '').join('')
+              : '';
+            messageError = msg.stopReason === 'error' || msg.stopReason === 'aborted'
+              ? msg.errorMessage || msg.stopReason : '';
+            const counts = msg.usage;
+            const next = normalizeUsage(
+              withExtraTokens(counts?.input, counts?.cacheRead, counts?.cacheWrite),
+              counts?.output,
+              counts?.totalTokens,
+            );
+            usage = usage ? {
+              inputTokens: sum(usage.inputTokens, next.inputTokens),
+              outputTokens: sum(usage.outputTokens, next.outputTokens),
+              totalTokens: sum(usage.totalTokens, next.totalTokens),
+            } : next;
+          } catch {
+            // Ignore non-JSON CLI output.
+          }
+        }
+      };
       const timer = setTimeout(() => {
+        settled = true;
+        if (usage) reportUsage?.(usage);
         child.kill('SIGTERM');
         reject(new Error(`pi 路由推理超时 (${effectiveTimeoutMs}ms)`));
       }, effectiveTimeoutMs);
 
-      child.stdout.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString('utf-8');
-      });
+      child.stdout.on('data', (chunk: Buffer) => consume(framer.push(chunk)));
       child.stderr.on('data', (chunk: Buffer) => {
         stderr += chunk.toString('utf-8');
       });
       child.on('error', (err) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         reject(new Error(`启动 pi 失败: ${err.message}`));
       });
       child.on('close', (code) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
-        if (code !== 0) {
-          reject(new Error(`pi 路由推理失败 (exit ${code}): ${stderr.trim() || stdout.trim()}`));
+        consume(framer.flush());
+        if (usage) reportUsage?.(usage);
+        if (code !== 0 || messageError || !text) {
+          reject(new Error(`pi 路由推理失败 (exit ${code}): ${messageError || stderr.trim() || '模型返回空内容'}`));
           return;
         }
-        resolve(stdout);
+        resolve(text);
       });
     });
 

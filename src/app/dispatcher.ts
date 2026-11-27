@@ -6,6 +6,7 @@ import type { RouterLlmClient } from '../router/llm-client.js';
 import { RouterEngine } from '../router/router-engine.js';
 import type { RoutingCandidate, RoutingDecision } from '../router/types.js';
 import type { AuditRepo } from '../store/audit-repo.js';
+import type { RouterMetricsRepo } from '../store/router-metrics-repo.js';
 import type { SessionCard, SessionRepo } from '../store/session-repo.js';
 import type { WorkspaceProfile, WorkspaceRepo } from '../store/workspace-repo.js';
 
@@ -68,16 +69,19 @@ export function buildCarryOverPrompt(source: SessionCard, newPrompt: string): st
 
 export class RouterDispatcher {
   private readonly engine: RouterEngine;
+  private readonly cardClient: RouterLlmClient;
 
   constructor(
     private readonly config: AppConfig,
     private readonly workspaceRepo: WorkspaceRepo,
     private readonly sessionRepo: SessionRepo,
     private readonly auditRepo: AuditRepo,
-    private readonly llmClient: RouterLlmClient,
+    llmClient: RouterLlmClient,
     private readonly adapter: AgentAdapter,
+    metrics?: RouterMetricsRepo,
   ) {
-    this.engine = new RouterEngine(config, llmClient);
+    this.engine = new RouterEngine(config, metrics?.track(llmClient, 'routing') ?? llmClient);
+    this.cardClient = metrics?.track(llmClient, 'session_card') ?? llmClient;
   }
 
   refreshWorkspaces(force = false): WorkspaceProfile[] {
@@ -260,7 +264,7 @@ export class RouterDispatcher {
       );
 
       const latestCard = this.sessionRepo.getById(plan.session.id) ?? plan.session;
-      const patch = await generateSessionCardUpdate(this.llmClient, {
+      const patch = await generateSessionCardUpdate(this.cardClient, {
         session: latestCard,
         userPrompt: plan.decision.cleanedPrompt,
         assistantReply: runResult.assistantReply,
