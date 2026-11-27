@@ -1,0 +1,36 @@
+{
+  "name": "pi-router-agent",
+  "version": "0.1.0",
+  "description": "Lightweight single-inbox router agent for multi-workspace pi coding sessions",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/superyeda/pi-router-agent.git"
+  },
+  "type": "module",
+  "bin": {
+    "ra": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc && chmod +x dist/index.js",
+    "dev": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "eval": "tsx evals/run-eval.ts"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "dependencies": {
+    "@clack/prompts": "^0.11.0",
+    "commander": "^14.0.0",
+    "picocolors": "^1.1.1",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

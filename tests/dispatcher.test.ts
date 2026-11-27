@@ -1,0 +1,167 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AgentAdapter, AgentRunRequest } from '../src/adapters/types.js';
+import { RouterDispatcher } from '../src/app/dispatcher.js';
+import { AppConfigSchema } from '../src/config/config.js';
+import type { RouterLlmClient } from '../src/router/llm-client.js';
+import { AuditRepo } from '../src/store/audit-repo.js';
+import { openDatabase } from '../src/store/db.js';
+import { SessionRepo } from '../src/store/session-repo.js';
+import { WorkspaceRepo } from '../src/store/workspace-repo.js';
+
+describe('RouterDispatcher end-to-end orchestration', () => {
+  const tmpDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tmpDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function setupFixture(llmResponses: unknown[]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-disp-'));
+    tmpDirs.push(root);
+
+    const projA = path.join(root, 'payment-api');
+    fs.mkdirSync(projA, { recursive: true });
+    fs.writeFileSync(
+      path.join(projA, 'package.json'),
+      JSON.stringify({ name: 'payment-api', description: 'Stripe payment backend' }),
+    );
+
+    const db = openDatabase(':memory:');
+    const wsRepo = new WorkspaceRepo(db);
+    const sessRepo = new SessionRepo(db);
+    const auditRepo = new AuditRepo(db);
+    const config = AppConfigSchema.parse({
+      workspaceRoots: [root],
+      routing: { carryOverTurnLimit: 2 },
+    });
+
+    let callIdx = 0;
+    const llmClient: RouterLlmClient = {
+      label: 'mock',
+      async completeJson() {
+        const res = llmResponses[callIdx] ?? llmResponses[llmResponses.length - 1];
+        callIdx += 1;
+        return res;
+      },
+    };
+
+    const recordedRuns: AgentRunRequest[] = [];
+    const adapter: AgentAdapter = {
+      name: 'pi',
+      async run(req) {
+        recordedRuns.push(req);
+        return {
+          externalSessionId: req.externalSessionId,
+          assistantReply: `已完成: ${req.prompt.slice(0, 30)}`,
+          observedFiles: ['src/stripe/webhook.ts'],
+          aborted: false,
+          stopReason: 'stop',
+        };
+      },
+      async attach() {
+        return 0;
+      },
+      async healthCheck() {
+        return { ok: true, detail: 'mock pi' };
+      },
+    };
+
+    const dispatcher = new RouterDispatcher(
+      config,
+      wsRepo,
+      sessRepo,
+      auditRepo,
+      llmClient,
+      adapter,
+    );
+
+    return { db, sessRepo, auditRepo, dispatcher, recordedRuns };
+  }
+
+  it('creates session, updates card, reuses it, then triggers carry_over at turn limit', async () => {
+    const { db, sessRepo, dispatcher, recordedRuns } = setupFixture([
+      // 1. 首次路由 -> new
+      {
+        workspaceId: 'payment-api',
+        action: 'new',
+        sessionId: null,
+        matchStrength: 'exact',
+        ambiguity: 'none',
+        evidence: ['explicit_repo_name'],
+        reason: '支付后端新建 webhook 任务',
+        suggestedTitle: 'Webhook 验签修复',
+        runnerUp: null,
+      },
+      // 1. 状态卡更新
+      {
+        title: 'Webhook 验签修复',
+        summary: '已定位 Stripe webhook 签名校验失败原因',
+        status: 'active',
+        touchedModules: ['src/stripe/webhook.ts'],
+      },
+      // 2. 第二轮追问 -> reuse s01
+      {
+        workspaceId: 'payment-api',
+        action: 'reuse',
+        sessionId: 's01',
+        matchStrength: 'strong',
+        ambiguity: 'none',
+        evidence: ['same_topic'],
+        reason: '延续 webhook 验签修复',
+        suggestedTitle: 'Webhook 验签修复',
+        runnerUp: null,
+      },
+      // 2. 状态卡更新 (turnCount -> 2，达到 carryOverTurnLimit=2)
+      {
+        title: 'Webhook 验签修复',
+        summary: '已修复验签并补齐边界单测',
+        status: 'active',
+        touchedModules: ['src/stripe/webhook.ts'],
+      },
+      // 3. 第三轮追问 -> 命中 s01 但轮次已达上限，自动升级 carry_over 创建 s02
+      {
+        workspaceId: 'payment-api',
+        action: 'reuse',
+        sessionId: 's01',
+        matchStrength: 'strong',
+        ambiguity: 'none',
+        evidence: ['same_topic'],
+        reason: '继续 webhook 重试逻辑',
+        suggestedTitle: 'Webhook 重试（续）',
+        runnerUp: null,
+      },
+      // 3. 状态卡更新
+      {
+        title: 'Webhook 重试（续）',
+        summary: '已增加幂等重试机制',
+        status: 'active',
+        touchedModules: ['src/stripe/webhook.ts'],
+      },
+    ]);
+
+    const r1 = await dispatcher.dispatch('给 payment-api 修一下 webhook 验签');
+    expect(r1.session?.id).toBe('s01');
+    expect(r1.session?.turnCount).toBe(1);
+    expect(r1.session?.touchedModules).toContain('src/stripe/webhook.ts');
+
+    const r2 = await dispatcher.dispatch('把刚才那个验签补上单测');
+    expect(r2.decision.action).toBe('reuse');
+    expect(r2.session?.id).toBe('s01');
+    expect(r2.session?.turnCount).toBe(2);
+    expect(recordedRuns[1]!.externalSessionId).toBe(recordedRuns[0]!.externalSessionId);
+
+    const r3 = await dispatcher.dispatch('顺便再加一下 webhook 幂等重试');
+    expect(r3.decision.action).toBe('carry_over');
+    expect(r3.session?.id).toBe('s02');
+    expect(recordedRuns[2]!.externalSessionId).not.toBe(recordedRuns[0]!.externalSessionId);
+    expect(recordedRuns[2]!.prompt).toContain('前情摘要');
+    expect(sessRepo.getById('s01')?.status).toBe('archived');
+
+    db.close();
+  });
+});

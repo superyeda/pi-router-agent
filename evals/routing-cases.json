@@ -1,0 +1,389 @@
+{
+  "now": "2026-11-27T12:00:00.000Z",
+  "workspaces": [
+    {
+      "id": "api-fingerprint-console",
+      "name": "api-fingerprint-console",
+      "path": "/tmp/ws/api-fingerprint-console",
+      "aliases": ["fingerprint", "console"],
+      "description": "Web console for managing browser and TLS API fingerprints",
+      "techStack": ["Node.js", "TypeScript", "React", "Vite"],
+      "gitBranch": "feat/jwt-refresh",
+      "recentCommits": ["fix access token refresh race", "add proxy profile editor"],
+      "recentPaths": ["src/auth", "src/profiles"],
+      "lastModifiedAt": "2026-11-27T11:50:00.000Z",
+      "scannedAt": "2026-11-27T11:55:00.000Z"
+    },
+    {
+      "id": "deskdrop",
+      "name": "deskdrop",
+      "path": "/tmp/ws/deskdrop",
+      "aliases": ["drop"],
+      "description": "Local network peer-to-peer file sharing desktop app with WebRTC",
+      "techStack": ["Node.js", "TypeScript", "Electron", "WebRTC"],
+      "gitBranch": "main",
+      "recentCommits": ["add login pin verification", "optimize chunk retry"],
+      "recentPaths": ["src/transfer", "src/login"],
+      "lastModifiedAt": "2026-11-27T11:40:00.000Z",
+      "scannedAt": "2026-11-27T11:55:00.000Z"
+    },
+    {
+      "id": "freellmapi",
+      "name": "freellmapi",
+      "path": "/tmp/ws/freellmapi",
+      "aliases": ["llm-gateway"],
+      "description": "Lightweight OpenAI-compatible LLM proxy with key rotation and rate limits",
+      "techStack": ["Go", "SQLite"],
+      "gitBranch": "feat/rate-limit",
+      "recentCommits": ["implement token bucket per key", "add gemini upstream adapter"],
+      "recentPaths": ["internal/proxy", "internal/ratelimit"],
+      "lastModifiedAt": "2026-11-27T10:30:00.000Z",
+      "scannedAt": "2026-11-27T11:55:00.000Z"
+    },
+    {
+      "id": "interview-review",
+      "name": "interview-review",
+      "path": "/tmp/ws/interview-review",
+      "aliases": ["interview"],
+      "description": "Python FastAPI service that transcribes and scores technical interviews",
+      "techStack": ["Python", "FastAPI"],
+      "gitBranch": "main",
+      "recentCommits": ["add whisper batch worker", "export rubric pdf report"],
+      "recentPaths": ["app/transcribe", "app/reports"],
+      "lastModifiedAt": "2026-11-26T18:00:00.000Z",
+      "scannedAt": "2026-11-27T11:55:00.000Z"
+    },
+    {
+      "id": "router-agent",
+      "name": "router-agent",
+      "path": "/tmp/ws/router-agent",
+      "aliases": ["router"],
+      "description": "Single-inbox multi-workspace router CLI for pi coding sessions",
+      "techStack": ["Node.js", "TypeScript"],
+      "gitBranch": "main",
+      "recentCommits": ["add confidence calibration", "implement pi jsonl framer"],
+      "recentPaths": ["src/router", "src/adapters"],
+      "lastModifiedAt": "2026-11-27T11:58:00.000Z",
+      "scannedAt": "2026-11-27T11:55:00.000Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "s01",
+      "seq": 1,
+      "externalSessionId": "ext-s01",
+      "adapter": "pi",
+      "workspaceId": "api-fingerprint-console",
+      "title": "JWT 并发刷新修复",
+      "summary": "正在排查多并发请求下 access token 过期触发重复 refresh 的竞态问题",
+      "touchedModules": ["src/auth/token.ts", "src/auth/interceptor.ts"],
+      "status": "active",
+      "runState": "idle",
+      "turnCount": 3,
+      "createdAt": "2026-11-27T10:00:00.000Z",
+      "lastActiveAt": "2026-11-27T11:52:00.000Z"
+    },
+    {
+      "id": "s02",
+      "seq": 2,
+      "externalSessionId": "ext-s02",
+      "adapter": "pi",
+      "workspaceId": "deskdrop",
+      "title": "大文件分片断点续传",
+      "summary": "重构 WebRTC DataChannel 传输层，已实现分片校验与超时重传",
+      "touchedModules": ["src/transfer/chunker.ts", "src/transfer/webrtc.ts"],
+      "status": "active",
+      "runState": "idle",
+      "turnCount": 12,
+      "createdAt": "2026-11-22T09:00:00.000Z",
+      "lastActiveAt": "2026-11-27T11:30:00.000Z"
+    },
+    {
+      "id": "s03",
+      "seq": 3,
+      "externalSessionId": "ext-s03",
+      "adapter": "pi",
+      "workspaceId": "freellmapi",
+      "title": "按 Key 令牌桶限流",
+      "summary": "为每个上游 API Key 添加每分钟 RPM 限流器，待补充 429 响应头",
+      "touchedModules": ["internal/ratelimit/bucket.go", "internal/proxy/handler.go"],
+      "status": "active",
+      "runState": "idle",
+      "turnCount": 4,
+      "createdAt": "2026-11-27T08:00:00.000Z",
+      "lastActiveAt": "2026-11-27T10:25:00.000Z"
+    },
+    {
+      "id": "s04",
+      "seq": 4,
+      "externalSessionId": "ext-s04",
+      "adapter": "pi",
+      "workspaceId": "interview-review",
+      "title": "PDF 评分报告导出",
+      "summary": "已完成面试评分卡的 PDF 导出模板和单元测试",
+      "touchedModules": ["app/reports/pdf_exporter.py"],
+      "status": "done",
+      "runState": "idle",
+      "turnCount": 5,
+      "createdAt": "2026-11-15T09:00:00.000Z",
+      "lastActiveAt": "2026-11-16T10:00:00.000Z"
+    },
+    {
+      "id": "s05",
+      "seq": 5,
+      "externalSessionId": "ext-s05",
+      "adapter": "pi",
+      "workspaceId": "router-agent",
+      "title": "置信度校准与单测",
+      "summary": "实现了 Rubric + Top-2 Margin 置信度计算函数并补齐单测",
+      "touchedModules": ["src/router/confidence.ts", "src/router/router-engine.ts"],
+      "status": "active",
+      "runState": "idle",
+      "turnCount": 2,
+      "createdAt": "2026-11-27T11:00:00.000Z",
+      "lastActiveAt": "2026-11-27T11:57:00.000Z"
+    }
+  ],
+  "cases": [
+    {
+      "id": "c01",
+      "category": "explicit_override",
+      "prompt": "#s03 给限流 429 响应加上 Retry-After header",
+      "expectedWorkspaceId": "freellmapi",
+      "expectedAction": "reuse",
+      "expectedSessionId": "s03"
+    },
+    {
+      "id": "c02",
+      "category": "explicit_override",
+      "prompt": "@deskdrop #new 加一个深色模式主题切换",
+      "expectedWorkspaceId": "deskdrop",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c03",
+      "category": "explicit_override",
+      "prompt": "继续刚才那个任务，把 margin_close 的边界也加个用例",
+      "expectedWorkspaceId": "router-agent",
+      "expectedAction": "reuse",
+      "expectedSessionId": "s05"
+    },
+    {
+      "id": "c04",
+      "category": "explicit_override",
+      "prompt": "@fingerprint #new 实现代理指纹的批量导入导出功能",
+      "expectedWorkspaceId": "api-fingerprint-console",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c05",
+      "category": "explicit_override",
+      "prompt": "#s02 把分片校验改成 crc32",
+      "expectedWorkspaceId": "deskdrop",
+      "expectedAction": "carry_over",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c06",
+      "category": "reuse_clear",
+      "prompt": "刚才那个 JWT 并发刷新，如果 refresh 接口返回 401 应该直接清空本地缓存跳登录页",
+      "expectedWorkspaceId": "api-fingerprint-console",
+      "expectedAction": "reuse",
+      "expectedSessionId": "s01"
+    },
+    {
+      "id": "c07",
+      "category": "reuse_clear",
+      "prompt": "在 src/auth/interceptor.ts 里补一个同时发 5 个请求只刷新一次 token 的单测",
+      "expectedWorkspaceId": "api-fingerprint-console",
+      "expectedAction": "reuse",
+      "expectedSessionId": "s01"
+    },
+    {
+      "id": "c08",
+      "category": "reuse_clear",
+      "prompt": "freellmapi 的令牌桶限流顺便支持按用户自定义 TPM 阈值",
+      "expectedWorkspaceId": "freellmapi",
+      "expectedAction": "reuse",
+      "expectedSessionId": "s03"
+    },
+    {
+      "id": "c09",
+      "category": "reuse_clear",
+      "prompt": "internal/ratelimit/bucket.go 里把超过 RPM 时的错误信息改得更清晰一点",
+      "expectedWorkspaceId": "freellmapi",
+      "expectedAction": "reuse",
+      "expectedSessionId": "s03"
+    },
+    {
+      "id": "c10",
+      "category": "reuse_clear",
+      "prompt": "把 router-agent 里的置信度阈值也支持从环境变量读取",
+      "expectedWorkspaceId": "router-agent",
+      "expectedAction": "reuse",
+      "expectedSessionId": "s05"
+    },
+    {
+      "id": "c11",
+      "category": "carry_over",
+      "prompt": "deskdrop 的 WebRTC 大文件断点续传，再加一个传输速度实时统计",
+      "expectedWorkspaceId": "deskdrop",
+      "expectedAction": "carry_over",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c12",
+      "category": "carry_over",
+      "prompt": "src/transfer/chunker.ts 里 0 字节空文件上传会卡住，修一下",
+      "expectedWorkspaceId": "deskdrop",
+      "expectedAction": "carry_over",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c13",
+      "category": "new_same_workspace",
+      "prompt": "在 api-fingerprint-console 里新增一个代理池健康度定时巡检页面",
+      "expectedWorkspaceId": "api-fingerprint-console",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c14",
+      "category": "new_same_workspace",
+      "prompt": "给 freellmapi 加上 Prometheus metrics 监控暴露接口",
+      "expectedWorkspaceId": "freellmapi",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c15",
+      "category": "new_same_workspace",
+      "prompt": "帮 interview-review 的 Whisper 语音转写任务加上进度条回调",
+      "expectedWorkspaceId": "interview-review",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c16",
+      "category": "new_same_workspace",
+      "prompt": "给 deskdrop 写一个 macOS 打包签名脚本",
+      "expectedWorkspaceId": "deskdrop",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c17",
+      "category": "new_same_workspace",
+      "prompt": "给 router-agent 新增一个导出本周路由统计报表的子命令",
+      "expectedWorkspaceId": "router-agent",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c18",
+      "category": "new_implicit_stack",
+      "prompt": "在 FastAPI 的 app/transcribe 里排查一下长音频 OOM 的问题",
+      "expectedWorkspaceId": "interview-review",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c19",
+      "category": "new_implicit_stack",
+      "prompt": "给 Go 的上游 Gemini proxy adapter 加上流式 SSE 错误透传",
+      "expectedWorkspaceId": "freellmapi",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c20",
+      "category": "new_implicit_stack",
+      "prompt": "优化浏览器 TLS 指纹编辑器的 JSON 表单校验体验",
+      "expectedWorkspaceId": "api-fingerprint-console",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c21",
+      "category": "new_implicit_stack",
+      "prompt": "给 Electron 局域网传文件加上系统托盘图标和开机自启",
+      "expectedWorkspaceId": "deskdrop",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c22",
+      "category": "new_implicit_stack",
+      "prompt": "在 pi-adapter 里加一个超时自动 SIGTERM 保护",
+      "expectedWorkspaceId": "router-agent",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c23",
+      "category": "force_new_nl",
+      "prompt": "新开一个会话，帮我把 api-fingerprint-console 的登录页 UI 改版",
+      "expectedWorkspaceId": "api-fingerprint-console",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c24",
+      "category": "force_new_nl",
+      "prompt": "另开一个 session，重写 freellmapi 的配置热重载机制",
+      "expectedWorkspaceId": "freellmapi",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c25",
+      "category": "stale_done_session",
+      "prompt": "给 interview-review 的 PDF 评分报告加一个自定义公司 Logo 水印",
+      "expectedWorkspaceId": "interview-review",
+      "expectedAction": "new",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c26",
+      "category": "ambiguous_must_clarify",
+      "prompt": "把登录报错修一下",
+      "expectedWorkspaceId": null,
+      "expectedAction": "clarify",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c27",
+      "category": "ambiguous_must_clarify",
+      "prompt": "加个单元测试吧",
+      "expectedWorkspaceId": null,
+      "expectedAction": "clarify",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c28",
+      "category": "ambiguous_must_clarify",
+      "prompt": "帮我把 README 写完整一点",
+      "expectedWorkspaceId": null,
+      "expectedAction": "clarify",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c29",
+      "category": "ambiguous_must_clarify",
+      "prompt": "升级一下项目的依赖并修掉 lint 报错",
+      "expectedWorkspaceId": null,
+      "expectedAction": "clarify",
+      "expectedSessionId": null
+    },
+    {
+      "id": "c30",
+      "category": "ambiguous_must_clarify",
+      "prompt": "再改一下刚刚的样式，有点歪了",
+      "expectedWorkspaceId": null,
+      "expectedAction": "clarify",
+      "expectedSessionId": null
+    }
+  ]
+}

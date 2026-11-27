@@ -1,0 +1,338 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AppConfig } from '../config/config.js';
+import type { WorkspaceProfile, WorkspaceRepo } from '../store/workspace-repo.js';
+
+const PROJECT_MARKERS = [
+  '.git',
+  'package.json',
+  'pyproject.toml',
+  'Cargo.toml',
+  'go.mod',
+  'README.md',
+  'readme.md',
+];
+
+const GENERIC_ALIAS_STOPWORDS = new Set([
+  'app',
+  'web',
+  'api',
+  'cli',
+  'src',
+  'tool',
+  'tools',
+  'demo',
+  'test',
+  'project',
+  'service',
+  'server',
+  'client',
+]);
+
+function isProjectDirectory(dirPath: string): boolean {
+  return PROJECT_MARKERS.some((marker) => fs.existsSync(path.join(dirPath, marker)));
+}
+
+function deriveAliases(dirName: string, pkgName?: string): string[] {
+  const candidates = new Set<string>();
+  const addTokens = (raw: string) => {
+    const cleaned = raw.replace(/^@[^/]+\//, '').trim();
+    if (!cleaned) return;
+    candidates.add(cleaned.toLowerCase());
+    const parts = cleaned
+      .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+      .toLowerCase()
+      .split(/[-_\s]+/)
+      .filter((p) => p.length >= 3 && !GENERIC_ALIAS_STOPWORDS.has(p));
+    for (const part of parts) {
+      candidates.add(part);
+    }
+  };
+
+  addTokens(dirName);
+  if (pkgName) addTokens(pkgName);
+  candidates.delete(dirName.toLowerCase());
+  return Array.from(candidates).slice(0, 8);
+}
+
+function readPackageMeta(dirPath: string): {
+  pkgName?: string;
+  description?: string;
+  techStack: string[];
+} {
+  const techStack = new Set<string>();
+  let pkgName: string | undefined;
+  let description: string | undefined;
+
+  const pkgPath = path.join(dirPath, 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    techStack.add('Node.js');
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as {
+        name?: string;
+        description?: string;
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      if (typeof pkg.name === 'string') pkgName = pkg.name;
+      if (typeof pkg.description === 'string' && pkg.description.trim()) {
+        description = pkg.description.trim();
+      }
+      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+      if ('typescript' in deps || fs.existsSync(path.join(dirPath, 'tsconfig.json'))) {
+        techStack.add('TypeScript');
+      }
+      if ('next' in deps) techStack.add('Next.js');
+      else if ('react' in deps) techStack.add('React');
+      if ('vue' in deps) techStack.add('Vue');
+      if ('vite' in deps) techStack.add('Vite');
+      if ('tailwindcss' in deps) techStack.add('TailwindCSS');
+      if ('express' in deps || 'fastify' in deps || 'hono' in deps) {
+        techStack.add('Backend API');
+      }
+    } catch {
+      // 忽略损坏的 package.json，避免阻塞扫描
+    }
+  }
+
+  const pyprojectPath = path.join(dirPath, 'pyproject.toml');
+  if (fs.existsSync(pyprojectPath)) {
+    techStack.add('Python');
+    try {
+      const content = fs.readFileSync(pyprojectPath, 'utf-8');
+      if (!description) {
+        const match = content.match(/^\s*description\s*=\s*["']([^"']+)["']/m);
+        if (match?.[1]) description = match[1].trim();
+      }
+      if (/fastapi/i.test(content)) techStack.add('FastAPI');
+      if (/django/i.test(content)) techStack.add('Django');
+    } catch {
+      // ignore
+    }
+  }
+
+  if (fs.existsSync(path.join(dirPath, 'go.mod'))) techStack.add('Go');
+  if (fs.existsSync(path.join(dirPath, 'Cargo.toml'))) techStack.add('Rust');
+
+  return { pkgName, description, techStack: Array.from(techStack) };
+}
+
+function readReadmeSnippet(dirPath: string): string {
+  for (const file of ['README.md', 'readme.md']) {
+    const readmePath = path.join(dirPath, file);
+    if (!fs.existsSync(readmePath)) continue;
+    try {
+      const text = fs.readFileSync(readmePath, 'utf-8').slice(0, 2500);
+      const withoutCodeBlocks = text.replace(/```[\s\S]*?```/g, ' ');
+      const lines = withoutCodeBlocks
+        .split(/\r?\n/)
+        .map((line) =>
+          line
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+            .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+            .replace(/^#+\s*/, '')
+            .replace(/[*_`]/g, '')
+            .trim(),
+        )
+        .filter((line) => line.length >= 2);
+      const cleaned = lines.join(' — ').replace(/\s+/g, ' ').trim();
+      return cleaned.slice(0, 200);
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function runGitSafe(cwd: string, args: string[]): string {
+  try {
+    return execFileSync('git', args, {
+      cwd,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 1500,
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function extractPathPrefix(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length <= 1) return normalized;
+  return parts.slice(0, Math.min(2, parts.length)).join('/');
+}
+
+function readGitSignals(dirPath: string): {
+  gitBranch: string;
+  recentCommits: string[];
+  recentPaths: string[];
+} {
+  if (!fs.existsSync(path.join(dirPath, '.git'))) {
+    return { gitBranch: '', recentCommits: [], recentPaths: [] };
+  }
+
+  const gitBranch = runGitSafe(dirPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  const logRaw = runGitSafe(dirPath, [
+    'log',
+    '-n',
+    '5',
+    '--since=14 days ago',
+    '--pretty=format:%s',
+  ]);
+  const recentCommits = logRaw
+    ? logRaw
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 5)
+    : [];
+
+  const pathSet = new Set<string>();
+  const statusRaw = runGitSafe(dirPath, ['status', '--porcelain']);
+  if (statusRaw) {
+    for (const line of statusRaw.split('\n')) {
+      const filePart = line.slice(3).trim();
+      if (filePart) pathSet.add(extractPathPrefix(filePart));
+    }
+  }
+
+  const recentFilesRaw = runGitSafe(dirPath, [
+    'log',
+    '-n',
+    '5',
+    '--name-only',
+    '--pretty=format:',
+  ]);
+  if (recentFilesRaw) {
+    for (const line of recentFilesRaw.split('\n')) {
+      const trimmed = line.trim();
+      if (trimmed) pathSet.add(extractPathPrefix(trimmed));
+    }
+  }
+
+  return {
+    gitBranch,
+    recentCommits,
+    recentPaths: Array.from(pathSet).slice(0, 10),
+  };
+}
+
+export function profileWorkspaceDirectory(
+  dirPath: string,
+  id: string,
+  now = new Date().toISOString(),
+): WorkspaceProfile {
+  const absPath = path.resolve(dirPath);
+  const name = path.basename(absPath);
+  const stat = fs.statSync(absPath);
+
+  const meta = readPackageMeta(absPath);
+  const description = meta.description || readReadmeSnippet(absPath);
+  const git = readGitSignals(absPath);
+
+  return {
+    id,
+    name,
+    path: absPath,
+    aliases: deriveAliases(name, meta.pkgName),
+    description: description.slice(0, 200),
+    techStack: meta.techStack,
+    gitBranch: git.gitBranch,
+    recentCommits: git.recentCommits,
+    recentPaths: git.recentPaths,
+    lastModifiedAt: stat.mtime.toISOString(),
+    scannedAt: now,
+  };
+}
+
+export function discoverWorkspacePaths(config: AppConfig): string[] {
+  const ignoreSet = new Set(config.ignoreDirs);
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const root of config.workspaceRoots) {
+    const absRoot = path.resolve(root);
+    if (!fs.existsSync(absRoot)) continue;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(absRoot, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name.startsWith('.') || ignoreSet.has(entry.name)) continue;
+      const candidate = path.join(absRoot, entry.name);
+      if (isProjectDirectory(candidate) && !seen.has(candidate)) {
+        seen.add(candidate);
+        result.push(candidate);
+      }
+    }
+  }
+
+  for (const extra of config.extraWorkspaces) {
+    const absExtra = path.resolve(extra);
+    if (fs.existsSync(absExtra) && fs.statSync(absExtra).isDirectory() && !seen.has(absExtra)) {
+      seen.add(absExtra);
+      result.push(absExtra);
+    }
+  }
+
+  return result;
+}
+
+function assignUniqueIds(paths: string[]): Array<{ id: string; dirPath: string }> {
+  const baseCounts = new Map<string, number>();
+  for (const p of paths) {
+    const base = path.basename(p);
+    baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+  }
+
+  return paths.map((dirPath) => {
+    const base = path.basename(dirPath);
+    if ((baseCounts.get(base) ?? 0) <= 1) {
+      return { id: base, dirPath };
+    }
+    const parent = path.basename(path.dirname(dirPath));
+    return { id: `${parent}/${base}`, dirPath };
+  });
+}
+
+export function scanWorkspaces(
+  config: AppConfig,
+  repo: WorkspaceRepo,
+  options?: { force?: boolean; now?: Date },
+): WorkspaceProfile[] {
+  const nowDate = options?.now ?? new Date();
+  const force = options?.force ?? false;
+
+  if (!force) {
+    const latestScan = repo.getLatestScannedAt();
+    if (latestScan) {
+      const ageMs = nowDate.getTime() - Date.parse(latestScan);
+      if (ageMs >= 0 && ageMs < config.routing.scanCacheTtlMs) {
+        const cached = repo.listAll();
+        if (cached.length > 0) return cached;
+      }
+    }
+  }
+
+  const paths = discoverWorkspacePaths(config);
+  const assigned = assignUniqueIds(paths);
+  const nowIso = nowDate.toISOString();
+  const validIds = new Set<string>();
+
+  for (const { id, dirPath } of assigned) {
+    const profile = profileWorkspaceDirectory(dirPath, id, nowIso);
+    repo.upsert(profile);
+    validIds.add(id);
+  }
+
+  repo.pruneMissing(validIds);
+  return repo.listAll();
+}
