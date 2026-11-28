@@ -2,13 +2,27 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  type AgentAdapterName,
+  type AppConfig,
+  buildPiAttachArgs,
+  createRouterLlmClient,
+  describeRouterLlmResolution,
+  detectInstalledAgents,
+  discoverGitReposInDir,
   getConfigPath,
   getDbPath,
+  getEnvFilePath,
   JobManager,
   type JobRecord,
+  KNOWN_SECRET_ENV_KEYS,
+  loadConfig,
   type PlannedDispatch,
+  probeRouterLlm,
+  readSecretEnvStatus,
   type RoutingCandidate,
   type RouterRuntime,
+  saveConfig,
+  saveSecretEnvVars,
   type SessionCard,
   type WorkspaceProfile,
 } from 'pi-router-agent/core';
@@ -22,8 +36,12 @@ import type {
   ParsedJobLog,
   PendingClarification,
   ResolveClarificationRequest,
+  SaveSettingsRequest,
+  SettingsSnapshot,
   SubmitPromptRequest,
   SubmitPromptResponse,
+  TestConnectionRequest,
+  TestConnectionResult,
   ToolStep,
 } from '../shared/ipc-types.js';
 import { readAndParseJobLog } from './log-parser.js';
@@ -42,6 +60,7 @@ export interface DesktopServiceHooks {
     sessionId?: string;
     kind: 'clarify' | 'completed' | 'failed';
   }) => void;
+  onShortcutChanged?: (shortcut: string) => void;
 }
 
 export interface DesktopServiceOptions {
@@ -66,9 +85,10 @@ export class RouterDesktopService {
   private dbWatcher: fs.FSWatcher | null = null;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private suppressWatchUntil = 0;
-  private readonly quickLaunchShortcut: string;
+  private quickLaunchShortcut: string;
   private readonly dbPath: string;
   private readonly configPath: string;
+  private readonly envPath: string;
   private readonly unsubscribeMetrics: () => void;
 
   constructor(
@@ -76,9 +96,13 @@ export class RouterDesktopService {
     private readonly hooks: DesktopServiceHooks,
     options?: DesktopServiceOptions,
   ) {
-    this.quickLaunchShortcut = options?.quickLaunchShortcut ?? 'CommandOrControl+Shift+R';
+    this.quickLaunchShortcut =
+      options?.quickLaunchShortcut ??
+      runtime.config.desktop?.quickLaunchShortcut ??
+      'CommandOrControl+Shift+R';
     this.dbPath = options?.dbPath ?? getDbPath();
-    this.configPath = options?.configPath ?? getConfigPath();
+    this.configPath = options?.configPath ?? runtime.configPath ?? getConfigPath();
+    this.envPath = getEnvFilePath(path.dirname(this.configPath));
 
     // 清理异常退出残留锁
     this.runtime.sessionRepo.resetStaleLocks();
@@ -232,6 +256,9 @@ export class RouterDesktopService {
       liveJobsRecord[id] = state;
     }
 
+    const defaultAgent: AgentAdapterName = this.runtime.config.agent?.default ?? 'pi';
+    const routerResolution = describeRouterLlmResolution(this.runtime.config);
+
     return {
       workspaces,
       sessions,
@@ -244,6 +271,9 @@ export class RouterDesktopService {
       routingInFlight: this.routingInFlight,
       quickLaunchShortcut: this.quickLaunchShortcut,
       carryOverTurnLimit: this.runtime.config.routing.carryOverTurnLimit,
+      defaultAgent,
+      routerModelLabel: this.runtime.dispatcher.routerModelLabel,
+      needsSetup: workspaces.length === 0 || !routerResolution.ready,
     };
   }
 
@@ -303,7 +333,6 @@ export class RouterDesktopService {
       }
     }
 
-    // 异步非阻塞路由规划与入队，立刻返回 accepted，避免阻塞输入框继续发送
     this.routingInFlight += 1;
     this.emit({ type: 'routing:state', payload: { inFlight: this.routingInFlight } });
 
@@ -445,6 +474,10 @@ export class RouterDesktopService {
     return res;
   }
 
+  scanWorkspaceDir(parentDir: string) {
+    return discoverGitReposInDir(parentDir, 2);
+  }
+
   removeWorkspace(workspaceId: string): {
     ok: boolean;
     removedId?: string;
@@ -478,26 +511,248 @@ export class RouterDesktopService {
     if (!ws) {
       throw new Error(`找不到关联工作区: ${session.workspaceId}`);
     }
-    const { terminal } = await launchTerminalAttach({
-      piConfig: this.runtime.config.pi,
-      cwd: ws.path,
-      externalSessionId: session.externalSessionId,
-    });
+
+    const adapter = this.runtime.adapters?.get(session.adapter) ?? this.runtime.adapter;
+    const spec = adapter.buildAttachSpec
+      ? adapter.buildAttachSpec(ws.path, session.externalSessionId)
+      : {
+          binary: this.runtime.config.pi.binary,
+          args: buildPiAttachArgs(this.runtime.config.pi, session.externalSessionId),
+          cwd: ws.path,
+        };
+
+    const { terminal } = await launchTerminalAttach({ spec });
     return { ok: true, terminal };
   }
 
-  async runDoctor(): Promise<DoctorReport> {
-    const piHealth = await this.runtime.adapter.healthCheck();
+  async getSettings(): Promise<SettingsSnapshot> {
+    const cfg = this.runtime.config;
+    const detectedAgents = await detectInstalledAgents(cfg);
+    const routerResolution = describeRouterLlmResolution(cfg);
+    const secrets = readSecretEnvStatus(KNOWN_SECRET_ENV_KEYS, this.envPath);
+
+    return {
+      configPath: this.configPath,
+      envPath: this.envPath,
+      defaultAgent: cfg.agent.default,
+      workspaceOverrides: { ...cfg.agent.workspaceOverrides },
+      agents: {
+        pi: {
+          binary: cfg.pi.binary,
+          model: cfg.pi.model ?? '',
+          provider: cfg.pi.provider ?? '',
+          thinking: cfg.pi.thinking ?? '',
+        },
+        claudeCode: {
+          binary: cfg.agent.claudeCode.binary,
+          model: cfg.agent.claudeCode.model ?? '',
+          permissionMode: cfg.agent.claudeCode.permissionMode,
+        },
+        codex: {
+          binary: cfg.agent.codex.binary,
+          model: cfg.agent.codex.model ?? '',
+          sandbox: cfg.agent.codex.sandbox ?? '',
+        },
+        geminiCli: {
+          binary: cfg.agent.geminiCli.binary,
+          model: cfg.agent.geminiCli.model ?? '',
+          approvalMode: cfg.agent.geminiCli.approvalMode,
+        },
+        custom: {
+          binary: cfg.agent.custom.binary,
+          runArgs: [...cfg.agent.custom.runArgs],
+          attachArgs: [...cfg.agent.custom.attachArgs],
+        },
+      },
+      routerLlm: {
+        provider: cfg.routerLlm.provider,
+        model: cfg.routerLlm.model ?? '',
+        baseUrl: cfg.routerLlm.baseUrl ?? '',
+        thinking: cfg.routerLlm.thinking,
+      },
+      decisionPreRouter: {
+        enabled: cfg.decisionPreRouter.enabled,
+        model: cfg.decisionPreRouter.model,
+        baseUrl: cfg.decisionPreRouter.baseUrl ?? '',
+      },
+      desktop: {
+        quickLaunchShortcut: cfg.desktop?.quickLaunchShortcut ?? this.quickLaunchShortcut,
+      },
+      secrets,
+      detectedAgents,
+      routerResolution,
+    };
+  }
+
+  async saveSettings(req: SaveSettingsRequest): Promise<SettingsSnapshot> {
+    this.markSelfWrite();
+    if (req.secrets && Object.keys(req.secrets).length > 0) {
+      saveSecretEnvVars(req.secrets, this.envPath);
+    }
+
+    const base = fs.existsSync(this.configPath)
+      ? loadConfig(this.configPath)
+      : structuredClone(this.runtime.config);
+
+    const next: AppConfig = structuredClone(base);
+
+    if (req.defaultAgent) {
+      next.agent.default = req.defaultAgent;
+    }
+    if (req.workspaceOverrides) {
+      next.agent.workspaceOverrides = { ...req.workspaceOverrides };
+    }
+
+    if (req.agents?.pi) {
+      if (req.agents.pi.binary !== undefined && req.agents.pi.binary.trim()) {
+        next.pi.binary = req.agents.pi.binary.trim();
+      }
+      next.pi.model = req.agents.pi.model?.trim() || undefined;
+      next.pi.provider = req.agents.pi.provider?.trim() || undefined;
+      next.pi.thinking = (req.agents.pi.thinking?.trim() || undefined) as AppConfig['pi']['thinking'];
+    }
+    if (req.agents?.claudeCode) {
+      if (req.agents.claudeCode.binary !== undefined && req.agents.claudeCode.binary.trim()) {
+        next.agent.claudeCode.binary = req.agents.claudeCode.binary.trim();
+      }
+      next.agent.claudeCode.model = req.agents.claudeCode.model?.trim() || undefined;
+      if (req.agents.claudeCode.permissionMode) {
+        next.agent.claudeCode.permissionMode = req.agents.claudeCode
+          .permissionMode as AppConfig['agent']['claudeCode']['permissionMode'];
+      }
+    }
+    if (req.agents?.codex) {
+      if (req.agents.codex.binary !== undefined && req.agents.codex.binary.trim()) {
+        next.agent.codex.binary = req.agents.codex.binary.trim();
+      }
+      next.agent.codex.model = req.agents.codex.model?.trim() || undefined;
+      next.agent.codex.sandbox = (req.agents.codex.sandbox?.trim() ||
+        undefined) as AppConfig['agent']['codex']['sandbox'];
+    }
+    if (req.agents?.geminiCli) {
+      if (req.agents.geminiCli.binary !== undefined && req.agents.geminiCli.binary.trim()) {
+        next.agent.geminiCli.binary = req.agents.geminiCli.binary.trim();
+      }
+      next.agent.geminiCli.model = req.agents.geminiCli.model?.trim() || undefined;
+      if (req.agents.geminiCli.approvalMode) {
+        next.agent.geminiCli.approvalMode = req.agents.geminiCli
+          .approvalMode as AppConfig['agent']['geminiCli']['approvalMode'];
+      }
+    }
+    if (req.agents?.custom) {
+      next.agent.custom.binary = (req.agents.custom.binary ?? next.agent.custom.binary).trim();
+      if (req.agents.custom.runArgs) {
+        next.agent.custom.runArgs = req.agents.custom.runArgs;
+      }
+      if (req.agents.custom.attachArgs) {
+        next.agent.custom.attachArgs = req.agents.custom.attachArgs;
+      }
+    }
+
+    if (req.routerLlm) {
+      if (req.routerLlm.provider) {
+        next.routerLlm.provider = req.routerLlm.provider;
+      }
+      next.routerLlm.model = req.routerLlm.model?.trim() || undefined;
+      next.routerLlm.baseUrl = req.routerLlm.baseUrl?.trim() || undefined;
+      if (req.routerLlm.thinking) {
+        next.routerLlm.thinking = req.routerLlm.thinking as AppConfig['routerLlm']['thinking'];
+      }
+    }
+
+    if (req.decisionPreRouter) {
+      if (req.decisionPreRouter.enabled !== undefined) {
+        next.decisionPreRouter.enabled = req.decisionPreRouter.enabled;
+      }
+      if (req.decisionPreRouter.model?.trim()) {
+        next.decisionPreRouter.model = req.decisionPreRouter.model.trim();
+      }
+      next.decisionPreRouter.baseUrl = req.decisionPreRouter.baseUrl?.trim() || undefined;
+    }
+
+    if (req.desktop?.quickLaunchShortcut?.trim()) {
+      const nextShortcut = req.desktop.quickLaunchShortcut.trim();
+      next.desktop.quickLaunchShortcut = nextShortcut;
+      if (nextShortcut !== this.quickLaunchShortcut) {
+        this.quickLaunchShortcut = nextShortcut;
+        this.hooks.onShortcutChanged?.(nextShortcut);
+      }
+    }
+
+    saveConfig(next, this.configPath);
+    if (typeof this.runtime.reloadConfig === 'function') {
+      this.runtime.reloadConfig(next);
+    } else {
+      Object.assign(this.runtime.config, next);
+    }
+    this.emit({ type: 'snapshot:sync', payload: this.getSnapshot(true) });
+    return this.getSettings();
+  }
+
+  async testRouterConnection(req?: TestConnectionRequest): Promise<TestConnectionResult> {
+    const tempCfg: AppConfig = structuredClone(this.runtime.config);
+    if (req?.provider) tempCfg.routerLlm.provider = req.provider;
+    if (req?.model !== undefined) tempCfg.routerLlm.model = req.model.trim() || undefined;
+    if (req?.baseUrl !== undefined) tempCfg.routerLlm.baseUrl = req.baseUrl.trim() || undefined;
+    if (req?.thinking) {
+      tempCfg.routerLlm.thinking = req.thinking as AppConfig['routerLlm']['thinking'];
+    }
+
+    const secretKey = req?.secretKeyName?.trim() || 'ROUTER_LLM_API_KEY';
+    const hasTempKey = Boolean(req?.apiKey?.trim());
+    const prevVal = process.env[secretKey];
+
+    try {
+      if (hasTempKey) {
+        process.env[secretKey] = req!.apiKey!.trim();
+      }
+      const client = createRouterLlmClient(tempCfg);
+      return await probeRouterLlm(client);
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        label: tempCfg.routerLlm.model || tempCfg.routerLlm.provider,
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      if (hasTempKey) {
+        if (prevVal === undefined) delete process.env[secretKey];
+        else process.env[secretKey] = prevVal;
+      }
+    }
+  }
+
+  async runDoctor(options?: { probe?: boolean }): Promise<DoctorReport> {
+    const cfg = this.runtime.config;
+    const piAdapter = this.runtime.adapters?.get('pi') ?? this.runtime.adapter;
+    const defaultAdapter = this.runtime.adapters?.getDefault() ?? this.runtime.adapter;
+    const [piHealth, agentHealth, detectedAgents] = await Promise.all([
+      piAdapter.healthCheck(),
+      defaultAdapter.healthCheck(),
+      detectInstalledAgents(cfg),
+    ]);
     const workspaces = this.runtime.dispatcher.refreshWorkspaces(true);
     const resetLocks = this.runtime.sessionRepo.resetStaleLocks();
+    const routerResolution = describeRouterLlmResolution(cfg);
+    const llmProbe = options?.probe
+      ? await probeRouterLlm(createRouterLlmClient(cfg))
+      : undefined;
+
     this.emit({ type: 'snapshot:sync', payload: this.getSnapshot(true) });
     return {
       configPath: this.configPath,
+      envPath: this.envPath,
       dbPath: this.dbPath,
       piHealth,
+      defaultAgent: cfg.agent?.default ?? 'pi',
+      agentHealth,
+      detectedAgents,
       routerModel: this.runtime.dispatcher.routerModelLabel,
+      routerResolution,
+      llmProbe,
       workspaceCount: workspaces.length,
-      workspacePaths: [...this.runtime.config.workspaces],
+      workspacePaths: [...cfg.workspaces],
       resetLocks,
       quickLaunchShortcut: this.quickLaunchShortcut,
       detectedTerminal: detectPreferredTerminal(),
@@ -514,7 +769,6 @@ export class RouterDesktopService {
       this.dbWatcher.close();
       this.dbWatcher = null;
     }
-    // 取消挂起的歧义确认避免悬空 Promise
     for (const [id, entry] of this.pendingClarifications.entries()) {
       entry.resolve(null);
       this.pendingClarifications.delete(id);
@@ -586,6 +840,7 @@ export class RouterDesktopService {
     const baseName = path.basename(this.dbPath);
     const configDir = path.dirname(this.configPath);
     const configBaseName = path.basename(this.configPath);
+    const envBaseName = path.basename(this.envPath);
     if (!fs.existsSync(dir)) return;
 
     let pendingConfigRefresh = false;
@@ -594,7 +849,8 @@ export class RouterDesktopService {
       this.dbWatcher = fs.watch(dir, (_eventType, filename) => {
         if (!filename) return;
         const isDbEvent = filename === baseName || filename === `${baseName}-wal`;
-        const isConfigEvent = configDir === dir && filename === configBaseName;
+        const isConfigEvent =
+          configDir === dir && (filename === configBaseName || filename === envBaseName);
         if (!isDbEvent && !isConfigEvent) return;
         if (Date.now() < this.suppressWatchUntil) return;
 
@@ -608,11 +864,14 @@ export class RouterDesktopService {
           try {
             if (shouldRefreshConfig) {
               this.markSelfWrite();
+              if (typeof this.runtime.reloadConfig === 'function') {
+                this.runtime.reloadConfig();
+              }
               this.runtime.dispatcher.refreshWorkspaces(true);
             }
             this.emit({ type: 'snapshot:sync', payload: this.getSnapshot(true) });
           } catch {
-            // 忽略短暂锁冲突
+            // 忽略短暂锁冲突或配置解析错误
           }
         }, 350);
       });

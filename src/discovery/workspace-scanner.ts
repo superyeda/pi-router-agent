@@ -4,6 +4,36 @@ import path from 'node:path';
 import { type AppConfig, normalizeWorkspacePath } from '../config/config.js';
 import type { WorkspaceProfile, WorkspaceRepo } from '../store/workspace-repo.js';
 
+export interface DiscoveredWorkspaceRepo {
+  path: string;
+  name: string;
+  techStack: string[];
+  isGit: boolean;
+}
+
+const SCAN_SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  'out',
+  'target',
+  'vendor',
+  '.venv',
+  '__pycache__',
+]);
+
+const PROJECT_MARKERS = [
+  '.git',
+  'package.json',
+  'pyproject.toml',
+  'go.mod',
+  'Cargo.toml',
+  'pom.xml',
+  'build.gradle',
+  'build.gradle.kts',
+];
+
 const GENERIC_ALIAS_STOPWORDS = new Set([
   'app',
   'web',
@@ -100,8 +130,75 @@ function readPackageMeta(dirPath: string): {
 
   if (fs.existsSync(path.join(dirPath, 'go.mod'))) techStack.add('Go');
   if (fs.existsSync(path.join(dirPath, 'Cargo.toml'))) techStack.add('Rust');
+  if (fs.existsSync(path.join(dirPath, 'pom.xml')) || fs.existsSync(path.join(dirPath, 'build.gradle')) || fs.existsSync(path.join(dirPath, 'build.gradle.kts'))) {
+    techStack.add('Java');
+  }
 
   return { pkgName, description, techStack: Array.from(techStack) };
+}
+
+/**
+ * 扫描父目录下的项目/Git 仓库候选，不深入已命中的仓库子目录。
+ */
+export function discoverGitReposInDir(
+  parentDir: string,
+  maxDepth = 2,
+): DiscoveredWorkspaceRepo[] {
+  const root = normalizeWorkspacePath(parentDir);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    throw new Error(`目录不存在或不是有效文件夹: ${root}`);
+  }
+
+  const results: DiscoveredWorkspaceRepo[] = [];
+
+  const walk = (dirPath: string, depth: number) => {
+    const isGit = fs.existsSync(path.join(dirPath, '.git'));
+    const hasMarker = PROJECT_MARKERS.some((marker) => fs.existsSync(path.join(dirPath, marker)));
+
+    if (depth > 0 && hasMarker) {
+      const meta = readPackageMeta(dirPath);
+      results.push({
+        path: dirPath,
+        name: path.basename(dirPath),
+        techStack: meta.techStack,
+        isGit,
+      });
+      return;
+    }
+
+    if (depth >= maxDepth) return;
+
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name.startsWith('.') || SCAN_SKIP_DIRS.has(entry.name)) continue;
+      walk(path.join(dirPath, entry.name), depth + 1);
+    }
+  };
+
+  walk(root, 0);
+
+  // 若根目录本身就是一个项目且没有发现子项目，也将其返回
+  if (
+    results.length === 0 &&
+    PROJECT_MARKERS.some((marker) => fs.existsSync(path.join(root, marker)))
+  ) {
+    const meta = readPackageMeta(root);
+    results.push({
+      path: root,
+      name: path.basename(root),
+      techStack: meta.techStack,
+      isGit: fs.existsSync(path.join(root, '.git')),
+    });
+  }
+
+  return results.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function readReadmeSnippet(dirPath: string): string {

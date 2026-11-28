@@ -1,0 +1,92 @@
+import { type AgentType, type AppConfig, BUILTIN_AGENT_TYPES } from '../config/config.js';
+import { ClaudeCodeAdapter } from './claude-code-adapter.js';
+import { CodexAdapter } from './codex-adapter.js';
+import { CustomAgentAdapter } from './custom-adapter.js';
+import { GeminiCliAdapter } from './gemini-cli-adapter.js';
+import { PiAdapter } from './pi-adapter.js';
+import type { AgentAdapter, AgentAdapterName } from './types.js';
+
+export interface DetectedAgentInfo {
+  name: AgentAdapterName;
+  displayName: string;
+  binary: string;
+  installed: boolean;
+  detail: string;
+  isDefault: boolean;
+}
+
+export class AdapterRegistry {
+  private readonly map: Map<AgentAdapterName, AgentAdapter>;
+  private readonly defaultName: AgentAdapterName;
+  private readonly overrides: Record<string, AgentAdapterName>;
+
+  constructor(config: AppConfig) {
+    this.defaultName = config.agent.default;
+    this.overrides = { ...config.agent.workspaceOverrides };
+    this.map = new Map<AgentAdapterName, AgentAdapter>([
+      ['pi', new PiAdapter(config.pi)],
+      ['claude-code', new ClaudeCodeAdapter(config.agent.claudeCode)],
+      ['codex', new CodexAdapter(config.agent.codex)],
+      ['gemini-cli', new GeminiCliAdapter(config.agent.geminiCli)],
+      ['custom', new CustomAgentAdapter(config.agent.custom)],
+    ]);
+  }
+
+  getDefault(): AgentAdapter {
+    return this.get(this.defaultName);
+  }
+
+  get(name?: AgentAdapterName): AgentAdapter {
+    if (name && this.map.has(name)) {
+      return this.map.get(name)!;
+    }
+    return this.map.get(this.defaultName) ?? this.map.get('pi')!;
+  }
+
+  getForWorkspace(workspaceId: string): AgentAdapter {
+    const override = this.overrides[workspaceId];
+    return this.get(override ?? this.defaultName);
+  }
+
+  list(): AgentAdapter[] {
+    return BUILTIN_AGENT_TYPES.map((name) => this.map.get(name)!);
+  }
+}
+
+export function createAdapterRegistry(config: AppConfig): AdapterRegistry {
+  return new AdapterRegistry(config);
+}
+
+function getBinaryForAgent(config: AppConfig, name: AgentType): string {
+  switch (name) {
+    case 'pi':
+      return config.pi.binary;
+    case 'claude-code':
+      return config.agent.claudeCode.binary;
+    case 'codex':
+      return config.agent.codex.binary;
+    case 'gemini-cli':
+      return config.agent.geminiCli.binary;
+    case 'custom':
+      return config.agent.custom.binary;
+  }
+}
+
+export async function detectInstalledAgents(config: AppConfig): Promise<DetectedAgentInfo[]> {
+  const registry = createAdapterRegistry(config);
+  const adapters = registry.list();
+
+  return Promise.all(
+    adapters.map(async (adapter) => {
+      const health = await adapter.healthCheck();
+      return {
+        name: adapter.name,
+        displayName: adapter.displayName ?? adapter.name,
+        binary: getBinaryForAgent(config, adapter.name),
+        installed: health.ok,
+        detail: health.detail,
+        isDefault: config.agent.default === adapter.name,
+      };
+    }),
+  );
+}

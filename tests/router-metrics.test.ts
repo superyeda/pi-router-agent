@@ -165,7 +165,7 @@ describe('Router model metrics', () => {
     }
   });
 
-  it('defaults router thinking to off (sending enable_thinking=false) and allows overriding', async () => {
+  it('only sends DashScope enable_thinking=false on aliyuncs endpoints and omits it on standard OpenAI', async () => {
     vi.stubEnv('ROUTER_LLM_API_KEY', 'test-key');
     const seenBodies: Array<Record<string, unknown>> = [];
     vi.stubGlobal(
@@ -179,24 +179,32 @@ describe('Router model metrics', () => {
       }),
     );
 
-    const cfgDefault = loadConfig(path.join(tempDir(), 'cfg1.json'));
-    cfgDefault.routerLlm.provider = 'openai';
-    expect(cfgDefault.routerLlm.thinking).toBe('off');
-    await createRouterLlmClient(cfgDefault).completeJson('sys', 'usr');
-    expect(seenBodies[0]?.enable_thinking).toBe(false);
+    const cfgOpenAi = loadConfig(path.join(tempDir(), 'cfg1.json'));
+    cfgOpenAi.routerLlm.provider = 'openai';
+    expect(cfgOpenAi.routerLlm.thinking).toBe('off');
+    await createRouterLlmClient(cfgOpenAi).completeJson('sys', 'usr');
+    expect(seenBodies[0]?.enable_thinking).toBeUndefined();
 
-    const cfgLow = loadConfig(path.join(tempDir(), 'cfg2.json'));
+    const cfgDashScope = loadConfig(path.join(tempDir(), 'cfg2.json'));
+    cfgDashScope.routerLlm.provider = 'openai';
+    cfgDashScope.routerLlm.baseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+    await createRouterLlmClient(cfgDashScope).completeJson('sys', 'usr');
+    expect(seenBodies[1]?.enable_thinking).toBe(false);
+
+    const cfgLow = loadConfig(path.join(tempDir(), 'cfg3.json'));
     cfgLow.routerLlm.provider = 'openai';
+    cfgLow.routerLlm.baseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
     cfgLow.routerLlm.thinking = 'low';
     await createRouterLlmClient(cfgLow).completeJson('sys', 'usr');
-    expect(seenBodies[1]?.enable_thinking).toBeUndefined();
+    expect(seenBodies[2]?.enable_thinking).toBeUndefined();
   });
 
-  it('uses optimal DashScope defaults on aliyuncs endpoints and tracks decision pre-router calls', async () => {
+  it('uses optimal DashScope defaults on aliyuncs endpoints and tracks decision pre-router calls when enabled', async () => {
     vi.stubEnv('ROUTER_LLM_API_KEY', 'test-key');
 
     const cfgDashScope = loadConfig(path.join(tempDir(), 'cfg-ds.json'));
     cfgDashScope.routerLlm.baseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+    cfgDashScope.decisionPreRouter.enabled = true;
     expect(createRouterLlmClient(cfgDashScope).label).toBe('openai:deepseek-v4.1-flash-1017');
     expect(createDecisionClientFromConfig(cfgDashScope)?.label).toBe('systemone:decision-model-preview');
 

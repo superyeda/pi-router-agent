@@ -1,25 +1,35 @@
 import type {
+  AgentAdapterName,
+  DetectedAgentInfo,
+  DiscoveredWorkspaceRepo,
   JobManagerStats,
   JobRecord,
+  RouterCallKind,
+  RouterLlmResolution,
+  RouterMetricsRow,
   RoutingCandidate,
   RoutingDecision,
   RoutingLogRecord,
+  SecretEnvStatusItem,
   SessionCard,
   WorkspaceProfile,
-  RouterCallKind,
-  RouterMetricsRow,
 } from 'pi-router-agent/core';
 
 export type {
+  AgentAdapterName,
+  DetectedAgentInfo,
+  DiscoveredWorkspaceRepo,
   JobManagerStats,
   JobRecord,
+  RouterCallKind,
+  RouterLlmResolution,
+  RouterMetricsRow,
   RoutingCandidate,
   RoutingDecision,
   RoutingLogRecord,
+  SecretEnvStatusItem,
   SessionCard,
   WorkspaceProfile,
-  RouterCallKind,
-  RouterMetricsRow,
 };
 
 export interface ToolStep {
@@ -73,14 +83,100 @@ export interface ParsedJobLog {
 
 export interface DoctorReport {
   configPath: string;
+  envPath: string;
   dbPath: string;
   piHealth: { ok: boolean; detail: string };
+  defaultAgent: AgentAdapterName;
+  agentHealth: { ok: boolean; detail: string };
+  detectedAgents: DetectedAgentInfo[];
   routerModel: string;
+  routerResolution: RouterLlmResolution;
+  llmProbe?: { ok: boolean; latencyMs: number; label: string; detail: string };
   workspaceCount: number;
   workspacePaths: string[];
   resetLocks: number;
   quickLaunchShortcut: string;
   detectedTerminal: string;
+}
+
+export interface SettingsSnapshot {
+  configPath: string;
+  envPath: string;
+  defaultAgent: AgentAdapterName;
+  workspaceOverrides: Record<string, AgentAdapterName>;
+  agents: {
+    pi: { binary: string; model: string; provider: string; thinking: string };
+    claudeCode: { binary: string; model: string; permissionMode: string };
+    codex: { binary: string; model: string; sandbox: string };
+    geminiCli: { binary: string; model: string; approvalMode: string };
+    custom: { binary: string; runArgs: string[]; attachArgs: string[] };
+  };
+  routerLlm: {
+    provider: 'auto' | 'openai' | 'gemini' | 'anthropic' | 'ollama' | 'pi';
+    model: string;
+    baseUrl: string;
+    thinking: string;
+  };
+  decisionPreRouter: {
+    enabled: boolean;
+    model: string;
+    baseUrl: string;
+  };
+  desktop: {
+    quickLaunchShortcut: string;
+  };
+  secrets: Record<string, SecretEnvStatusItem>;
+  detectedAgents: DetectedAgentInfo[];
+  routerResolution: RouterLlmResolution;
+}
+
+export interface SaveSettingsRequest {
+  defaultAgent?: AgentAdapterName;
+  workspaceOverrides?: Record<string, AgentAdapterName>;
+  agents?: {
+    pi?: { binary?: string; model?: string; provider?: string; thinking?: string };
+    claudeCode?: { binary?: string; model?: string; permissionMode?: string };
+    codex?: { binary?: string; model?: string; sandbox?: string };
+    geminiCli?: { binary?: string; model?: string; approvalMode?: string };
+    custom?: { binary?: string; runArgs?: string[]; attachArgs?: string[] };
+  };
+  routerLlm?: {
+    provider?: 'auto' | 'openai' | 'gemini' | 'anthropic' | 'ollama' | 'pi';
+    model?: string;
+    baseUrl?: string;
+    thinking?: string;
+  };
+  decisionPreRouter?: {
+    enabled?: boolean;
+    model?: string;
+    baseUrl?: string;
+  };
+  desktop?: {
+    quickLaunchShortcut?: string;
+  };
+  secrets?: Record<string, string | null>;
+}
+
+export interface TestConnectionRequest {
+  provider?: 'auto' | 'openai' | 'gemini' | 'anthropic' | 'ollama' | 'pi';
+  model?: string;
+  baseUrl?: string;
+  thinking?: string;
+  apiKey?: string;
+  secretKeyName?: string;
+}
+
+export interface TestConnectionResult {
+  ok: boolean;
+  latencyMs: number;
+  label: string;
+  detail: string;
+}
+
+export interface ScanWorkspaceDirResult {
+  cancelled: boolean;
+  parentDir?: string;
+  candidates: DiscoveredWorkspaceRepo[];
 }
 
 export interface PickWorkspacesResult {
@@ -108,6 +204,9 @@ export interface InitialSnapshot {
   routingInFlight: number;
   quickLaunchShortcut: string;
   carryOverTurnLimit: number;
+  defaultAgent: AgentAdapterName;
+  routerModelLabel: string;
+  needsSetup: boolean;
 }
 
 export interface SubmitPromptRequest {
@@ -195,10 +294,15 @@ export interface RouterDesktopApi {
   getJobLog(jobId: string): Promise<ParsedJobLog | null>;
   refreshWorkspaces(): Promise<WorkspaceProfile[]>;
   pickWorkspaces(): Promise<PickWorkspacesResult>;
+  addWorkspaces(paths: string[]): Promise<PickWorkspacesResult>;
+  scanWorkspaceDir(): Promise<ScanWorkspaceDirResult>;
   removeWorkspace(workspaceId: string): Promise<RemoveWorkspaceResult>;
   archiveSession(sessionId: string): Promise<{ ok: boolean }>;
   attachSession(sessionId: string): Promise<{ ok: boolean; terminal: string }>;
-  runDoctor(): Promise<DoctorReport>;
+  runDoctor(options?: { probe?: boolean }): Promise<DoctorReport>;
+  getSettings(): Promise<SettingsSnapshot>;
+  saveSettings(req: SaveSettingsRequest): Promise<SettingsSnapshot>;
+  testRouterConnection(req?: TestConnectionRequest): Promise<TestConnectionResult>;
   openMainWindow(focusSessionId?: string): Promise<void>;
   hideQuickWindow(): Promise<void>;
   resizeQuickWindow(height: number): Promise<void>;

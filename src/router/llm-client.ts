@@ -2,9 +2,11 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { JsonlFramer } from '../adapters/jsonl-framer.js';
 import type { AppConfig } from '../config/config.js';
-import { isDashScopeEndpoint, readPiAliyunCredentials } from './decision-client.js';
+import { discoverPiCredentials } from '../config/env-store.js';
+import { isDashScopeEndpoint } from './decision-client.js';
 
 export const OPTIMAL_DASHSCOPE_ROUTER_MODEL = 'deepseek-v4.1-flash-1017';
+export const DASHSCOPE_COMPATIBLE_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
 
 export interface RouterTokenUsage {
   inputTokens: number | null;
@@ -19,6 +21,16 @@ export interface RouterLlmClient {
   completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown>;
 }
 
+export interface RouterLlmResolution {
+  provider: string;
+  model: string;
+  label: string;
+  baseUrl?: string;
+  source: string;
+  ready: boolean;
+  hint?: string;
+}
+
 function tokenCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
@@ -29,14 +41,17 @@ function normalizeUsage(input: unknown, output: unknown, total?: unknown): Route
   return {
     inputTokens,
     outputTokens,
-    totalTokens: tokenCount(total) ?? (inputTokens !== null && outputTokens !== null
-      ? inputTokens + outputTokens : null),
+    totalTokens:
+      tokenCount(total) ??
+      (inputTokens !== null && outputTokens !== null ? inputTokens + outputTokens : null),
   };
 }
 
 function withExtraTokens(base: unknown, ...extras: unknown[]): number | null {
   const count = tokenCount(base);
-  return count === null ? null : count + extras.reduce<number>((sum, value) => sum + (tokenCount(value) ?? 0), 0);
+  return count === null
+    ? null
+    : count + extras.reduce<number>((sum, value) => sum + (tokenCount(value) ?? 0), 0);
 }
 
 export function extractJsonObject(rawText: string): unknown {
@@ -65,11 +80,16 @@ class OpenAiCompatibleClient implements RouterLlmClient {
     private readonly model: string,
     private readonly timeoutMs: number,
     private readonly thinking?: string,
+    labelPrefix = 'openai',
   ) {
-    this.label = `openai:${model}`;
+    this.label = `${labelPrefix}:${model}`;
   }
 
-  async completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown> {
+  async completeJson(
+    systemPrompt: string,
+    userPrompt: string,
+    reportUsage?: ReportUsage,
+  ): Promise<unknown> {
     const url = `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const payload: Record<string, unknown> = {
       model: this.model,
@@ -80,7 +100,8 @@ class OpenAiCompatibleClient implements RouterLlmClient {
         { role: 'user', content: userPrompt },
       ],
     };
-    if (this.thinking === 'off') {
+    // 仅在阿里云百炼端点注入 DashScope 私有字段 enable_thinking，避免污染标准 OpenAI 兼容接口导致 400
+    if (this.thinking === 'off' && isDashScopeEndpoint(this.baseUrl)) {
       payload.enable_thinking = false;
     }
 
@@ -115,6 +136,12 @@ class OpenAiCompatibleClient implements RouterLlmClient {
   }
 }
 
+function buildGeminiUrl(model: string, apiKey: string, baseUrl?: string): string {
+  const root = (baseUrl || 'https://generativelanguage.googleapis.com').replace(/\/+$/, '');
+  const versionPrefix = /\/v1(?:beta)?$/i.test(root) ? root : `${root}/v1beta`;
+  return `${versionPrefix}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+}
+
 class GeminiRestClient implements RouterLlmClient {
   readonly label: string;
 
@@ -122,12 +149,17 @@ class GeminiRestClient implements RouterLlmClient {
     private readonly apiKey: string,
     private readonly model: string,
     private readonly timeoutMs: number,
+    private readonly baseUrl?: string,
   ) {
     this.label = `gemini:${model}`;
   }
 
-  async completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown> {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+  async completeJson(
+    systemPrompt: string,
+    userPrompt: string,
+    reportUsage?: ReportUsage,
+  ): Promise<unknown> {
+    const url = buildGeminiUrl(this.model, this.apiKey, this.baseUrl);
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -157,8 +189,15 @@ class GeminiRestClient implements RouterLlmClient {
       };
     };
     if (data.usageMetadata) {
-      const { promptTokenCount, candidatesTokenCount, thoughtsTokenCount, totalTokenCount } = data.usageMetadata;
-      reportUsage?.(normalizeUsage(promptTokenCount, withExtraTokens(candidatesTokenCount, thoughtsTokenCount), totalTokenCount));
+      const { promptTokenCount, candidatesTokenCount, thoughtsTokenCount, totalTokenCount } =
+        data.usageMetadata;
+      reportUsage?.(
+        normalizeUsage(
+          promptTokenCount,
+          withExtraTokens(candidatesTokenCount, thoughtsTokenCount),
+          totalTokenCount,
+        ),
+      );
     }
     const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
     if (!text) {
@@ -168,6 +207,13 @@ class GeminiRestClient implements RouterLlmClient {
   }
 }
 
+function buildAnthropicUrl(baseUrl?: string): string {
+  const root = (baseUrl || 'https://api.anthropic.com').replace(/\/+$/, '');
+  if (/\/v1\/messages$/i.test(root)) return root;
+  if (/\/v1$/i.test(root)) return `${root}/messages`;
+  return `${root}/v1/messages`;
+}
+
 class AnthropicRestClient implements RouterLlmClient {
   readonly label: string;
 
@@ -175,12 +221,17 @@ class AnthropicRestClient implements RouterLlmClient {
     private readonly apiKey: string,
     private readonly model: string,
     private readonly timeoutMs: number,
+    private readonly baseUrl?: string,
   ) {
     this.label = `anthropic:${model}`;
   }
 
-  async completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown> {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
+  async completeJson(
+    systemPrompt: string,
+    userPrompt: string,
+    reportUsage?: ReportUsage,
+  ): Promise<unknown> {
+    const res = await fetch(buildAnthropicUrl(this.baseUrl), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -204,13 +255,29 @@ class AnthropicRestClient implements RouterLlmClient {
 
     const data = (await res.json()) as {
       content?: Array<{ type?: string; text?: string }>;
-      usage?: { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number };
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_creation_input_tokens?: number;
+        cache_read_input_tokens?: number;
+      };
     };
     if (data.usage) {
-      const { input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens } = data.usage;
-      reportUsage?.(normalizeUsage(withExtraTokens(input_tokens, cache_creation_input_tokens, cache_read_input_tokens), output_tokens));
+      const {
+        input_tokens,
+        output_tokens,
+        cache_creation_input_tokens,
+        cache_read_input_tokens,
+      } = data.usage;
+      reportUsage?.(
+        normalizeUsage(
+          withExtraTokens(input_tokens, cache_creation_input_tokens, cache_read_input_tokens),
+          output_tokens,
+        ),
+      );
     }
-    const text = data.content?.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('') ?? '';
+    const text =
+      data.content?.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('') ?? '';
     if (!text) {
       throw new Error('Anthropic API 返回空内容');
     }
@@ -225,7 +292,8 @@ export function buildPiStatelessArgs(options: {
   thinking?: string;
 }): string[] {
   const args = [
-    '--mode', 'json',
+    '--mode',
+    'json',
     '--no-session',
     '--no-tools',
     '--no-extensions',
@@ -252,7 +320,13 @@ interface PiMessageEvent {
     content?: Array<{ type?: string; text?: string }>;
     stopReason?: string;
     errorMessage?: string;
-    usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number };
+    usage?: {
+      input?: number;
+      output?: number;
+      cacheRead?: number;
+      cacheWrite?: number;
+      totalTokens?: number;
+    };
   };
 }
 
@@ -268,7 +342,11 @@ class PiStatelessClient implements RouterLlmClient {
     this.label = model ? `pi-cli:${model}` : 'pi-cli:default';
   }
 
-  async completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown> {
+  async completeJson(
+    systemPrompt: string,
+    userPrompt: string,
+    reportUsage?: ReportUsage,
+  ): Promise<unknown> {
     const args = buildPiStatelessArgs({
       systemPrompt,
       userPrompt,
@@ -289,7 +367,8 @@ class PiStatelessClient implements RouterLlmClient {
       let stderr = '';
       let usage: RouterTokenUsage | undefined;
       let settled = false;
-      const sum = (a: number | null, b: number | null) => a === null || b === null ? null : a + b;
+      const sum = (a: number | null, b: number | null) =>
+        a === null || b === null ? null : a + b;
       const consume = (lines: string[]) => {
         for (const line of lines) {
           try {
@@ -297,21 +376,28 @@ class PiStatelessClient implements RouterLlmClient {
             const msg = event?.message;
             if (event?.type !== 'message_end' || msg?.role !== 'assistant') continue;
             text = Array.isArray(msg.content)
-              ? msg.content.filter((part) => part?.type === 'text').map((part) => part.text ?? '').join('')
+              ? msg.content
+                  .filter((part) => part?.type === 'text')
+                  .map((part) => part.text ?? '')
+                  .join('')
               : '';
-            messageError = msg.stopReason === 'error' || msg.stopReason === 'aborted'
-              ? msg.errorMessage || msg.stopReason : '';
+            messageError =
+              msg.stopReason === 'error' || msg.stopReason === 'aborted'
+                ? msg.errorMessage || msg.stopReason
+                : '';
             const counts = msg.usage;
             const next = normalizeUsage(
               withExtraTokens(counts?.input, counts?.cacheRead, counts?.cacheWrite),
               counts?.output,
               counts?.totalTokens,
             );
-            usage = usage ? {
-              inputTokens: sum(usage.inputTokens, next.inputTokens),
-              outputTokens: sum(usage.outputTokens, next.outputTokens),
-              totalTokens: sum(usage.totalTokens, next.totalTokens),
-            } : next;
+            usage = usage
+              ? {
+                  inputTokens: sum(usage.inputTokens, next.inputTokens),
+                  outputTokens: sum(usage.outputTokens, next.outputTokens),
+                  totalTokens: sum(usage.totalTokens, next.totalTokens),
+                }
+              : next;
           } catch {
             // Ignore non-JSON CLI output.
           }
@@ -341,7 +427,11 @@ class PiStatelessClient implements RouterLlmClient {
         consume(framer.flush());
         if (usage) reportUsage?.(usage);
         if (code !== 0 || messageError || !text) {
-          reject(new Error(`pi 路由推理失败 (exit ${code}): ${messageError || stderr.trim() || '模型返回空内容'}`));
+          reject(
+            new Error(
+              `pi 路由推理失败 (exit ${code}): ${messageError || stderr.trim() || '模型返回空内容'}`,
+            ),
+          );
           return;
         }
         resolve(text);
@@ -360,19 +450,247 @@ function resolveDefaultOpenAiModel(baseUrl: string, explicitModel?: string): str
   return 'gpt-4o-mini';
 }
 
-export function createRouterLlmClient(config: AppConfig): RouterLlmClient {
-  const { provider, model, thinking, baseUrl, timeoutMs } = config.routerLlm;
-  const piCreds = readPiAliyunCredentials();
+function resolveOllamaBaseUrl(explicitBaseUrl?: string): string {
+  if (explicitBaseUrl) return explicitBaseUrl;
+  if (process.env.ROUTER_LLM_BASE_URL) return process.env.ROUTER_LLM_BASE_URL;
+  if (process.env.OLLAMA_HOST) {
+    const clean = process.env.OLLAMA_HOST.replace(/\/+$/, '');
+    return clean.endsWith('/v1') ? clean : `${clean}/v1`;
+  }
+  return 'http://127.0.0.1:11434/v1';
+}
+
+export function describeRouterLlmResolution(config: AppConfig): RouterLlmResolution {
+  const { provider, model, baseUrl } = config.routerLlm;
+  const piCreds = discoverPiCredentials();
 
   if (provider === 'openai') {
     const key =
       process.env.ROUTER_LLM_API_KEY ||
       process.env.DASHSCOPE_API_KEY ||
       process.env.OPENAI_API_KEY ||
-      piCreds.apiKey;
-    if (!key) throw new Error('未设置 OPENAI_API_KEY、DASHSCOPE_API_KEY 或 ROUTER_LLM_API_KEY');
+      piCreds?.apiKey;
     const resolvedBaseUrl =
-      baseUrl || process.env.ROUTER_LLM_BASE_URL || piCreds.baseUrl || 'https://api.openai.com/v1';
+      baseUrl ||
+      process.env.ROUTER_LLM_BASE_URL ||
+      (process.env.DASHSCOPE_API_KEY && !process.env.OPENAI_API_KEY
+        ? DASHSCOPE_COMPATIBLE_BASE_URL
+        : undefined) ||
+      piCreds?.baseUrl ||
+      'https://api.openai.com/v1';
+    const resolvedModel = resolveDefaultOpenAiModel(resolvedBaseUrl, model);
+    return {
+      provider: 'openai',
+      model: resolvedModel,
+      label: `openai:${resolvedModel}`,
+      baseUrl: resolvedBaseUrl,
+      source: process.env.ROUTER_LLM_API_KEY
+        ? 'ROUTER_LLM_API_KEY'
+        : process.env.DASHSCOPE_API_KEY
+          ? 'DASHSCOPE_API_KEY'
+          : process.env.OPENAI_API_KEY
+            ? 'OPENAI_API_KEY'
+            : piCreds?.apiKey
+              ? `pi:${piCreds.provider}`
+              : 'missing',
+      ready: Boolean(key),
+      hint: key ? undefined : '未找到 OpenAI/兼容接口 API Key，请运行 `ra init` 或在设置中配置',
+    };
+  }
+
+  if (provider === 'gemini') {
+    const key = process.env.ROUTER_LLM_API_KEY || process.env.GEMINI_API_KEY;
+    const resolvedModel = model || 'gemini-2.5-flash';
+    return {
+      provider: 'gemini',
+      model: resolvedModel,
+      label: `gemini:${resolvedModel}`,
+      baseUrl: baseUrl || process.env.ROUTER_LLM_BASE_URL || 'https://generativelanguage.googleapis.com',
+      source: process.env.ROUTER_LLM_API_KEY
+        ? 'ROUTER_LLM_API_KEY'
+        : process.env.GEMINI_API_KEY
+          ? 'GEMINI_API_KEY'
+          : 'missing',
+      ready: Boolean(key),
+      hint: key ? undefined : '未找到 GEMINI_API_KEY 或 ROUTER_LLM_API_KEY',
+    };
+  }
+
+  if (provider === 'anthropic') {
+    const key = process.env.ROUTER_LLM_API_KEY || process.env.ANTHROPIC_API_KEY;
+    const resolvedModel = model || 'claude-3-5-haiku-latest';
+    return {
+      provider: 'anthropic',
+      model: resolvedModel,
+      label: `anthropic:${resolvedModel}`,
+      baseUrl: baseUrl || process.env.ROUTER_LLM_BASE_URL || 'https://api.anthropic.com',
+      source: process.env.ROUTER_LLM_API_KEY
+        ? 'ROUTER_LLM_API_KEY'
+        : process.env.ANTHROPIC_API_KEY
+          ? 'ANTHROPIC_API_KEY'
+          : 'missing',
+      ready: Boolean(key),
+      hint: key ? undefined : '未找到 ANTHROPIC_API_KEY 或 ROUTER_LLM_API_KEY',
+    };
+  }
+
+  if (provider === 'ollama') {
+    const resolvedBaseUrl = resolveOllamaBaseUrl(baseUrl);
+    const resolvedModel = model || 'qwen2.5:7b';
+    return {
+      provider: 'ollama',
+      model: resolvedModel,
+      label: `ollama:${resolvedModel}`,
+      baseUrl: resolvedBaseUrl,
+      source: 'local-ollama',
+      ready: true,
+    };
+  }
+
+  if (provider === 'pi') {
+    const resolvedModel = model || config.pi.model || 'default';
+    return {
+      provider: 'pi',
+      model: resolvedModel,
+      label: model || config.pi.model ? `pi-cli:${resolvedModel}` : 'pi-cli:default',
+      source: 'pi-cli',
+      ready: true,
+    };
+  }
+
+  // auto 自动选择
+  const customOpenAiKey = process.env.ROUTER_LLM_API_KEY || process.env.DASHSCOPE_API_KEY;
+  if (customOpenAiKey && (baseUrl || process.env.ROUTER_LLM_BASE_URL)) {
+    const resolvedBaseUrl = baseUrl || process.env.ROUTER_LLM_BASE_URL!;
+    const resolvedModel = resolveDefaultOpenAiModel(resolvedBaseUrl, model);
+    return {
+      provider: 'openai',
+      model: resolvedModel,
+      label: `openai:${resolvedModel}`,
+      baseUrl: resolvedBaseUrl,
+      source: process.env.ROUTER_LLM_API_KEY ? 'ROUTER_LLM_API_KEY' : 'DASHSCOPE_API_KEY',
+      ready: true,
+    };
+  }
+  if (process.env.DASHSCOPE_API_KEY) {
+    const resolvedModel = resolveDefaultOpenAiModel(DASHSCOPE_COMPATIBLE_BASE_URL, model);
+    return {
+      provider: 'openai',
+      model: resolvedModel,
+      label: `openai:${resolvedModel}`,
+      baseUrl: DASHSCOPE_COMPATIBLE_BASE_URL,
+      source: 'DASHSCOPE_API_KEY',
+      ready: true,
+    };
+  }
+  if (process.env.GEMINI_API_KEY) {
+    const resolvedModel = model || 'gemini-2.5-flash';
+    return {
+      provider: 'gemini',
+      model: resolvedModel,
+      label: `gemini:${resolvedModel}`,
+      baseUrl: baseUrl || process.env.ROUTER_LLM_BASE_URL || 'https://generativelanguage.googleapis.com',
+      source: 'GEMINI_API_KEY',
+      ready: true,
+    };
+  }
+  if (process.env.OPENAI_API_KEY) {
+    const resolvedBaseUrl = baseUrl || process.env.ROUTER_LLM_BASE_URL || 'https://api.openai.com/v1';
+    const resolvedModel = resolveDefaultOpenAiModel(resolvedBaseUrl, model);
+    return {
+      provider: 'openai',
+      model: resolvedModel,
+      label: `openai:${resolvedModel}`,
+      baseUrl: resolvedBaseUrl,
+      source: 'OPENAI_API_KEY',
+      ready: true,
+    };
+  }
+  if (process.env.ANTHROPIC_API_KEY) {
+    const resolvedModel = model || 'claude-3-5-haiku-latest';
+    return {
+      provider: 'anthropic',
+      model: resolvedModel,
+      label: `anthropic:${resolvedModel}`,
+      baseUrl: baseUrl || process.env.ROUTER_LLM_BASE_URL || 'https://api.anthropic.com',
+      source: 'ANTHROPIC_API_KEY',
+      ready: true,
+    };
+  }
+  if (piCreds?.apiKey) {
+    const pLower = piCreds.provider.toLowerCase();
+    if (pLower.includes('google') || pLower.includes('gemini')) {
+      const resolvedModel = model || 'gemini-2.5-flash';
+      return {
+        provider: 'gemini',
+        model: resolvedModel,
+        label: `gemini:${resolvedModel}`,
+        baseUrl: baseUrl || piCreds.baseUrl || 'https://generativelanguage.googleapis.com',
+        source: `pi:${piCreds.provider}`,
+        ready: true,
+      };
+    }
+    if (pLower.includes('anthropic') || pLower.includes('claude')) {
+      const resolvedModel = model || 'claude-3-5-haiku-latest';
+      return {
+        provider: 'anthropic',
+        model: resolvedModel,
+        label: `anthropic:${resolvedModel}`,
+        baseUrl: baseUrl || piCreds.baseUrl || 'https://api.anthropic.com',
+        source: `pi:${piCreds.provider}`,
+        ready: true,
+      };
+    }
+    if (piCreds.baseUrl) {
+      const resolvedModel = resolveDefaultOpenAiModel(piCreds.baseUrl, model);
+      return {
+        provider: 'openai',
+        model: resolvedModel,
+        label: `openai:${resolvedModel}`,
+        baseUrl: piCreds.baseUrl,
+        source: `pi:${piCreds.provider}`,
+        ready: true,
+      };
+    }
+  }
+
+  const fallbackModel = model || config.pi.model || 'default';
+  const piAvailable = config.agent.default === 'pi';
+  return {
+    provider: 'pi',
+    model: fallbackModel,
+    label: model || config.pi.model ? `pi-cli:${fallbackModel}` : 'pi-cli:default',
+    source: 'pi-cli-fallback',
+    ready: piAvailable,
+    hint: piAvailable
+      ? '未配置直连 API Key，当前将使用 pi CLI 子进程作为路由兜底（较慢，建议配置 API Key）'
+      : '未配置任何路由 LLM API Key，请运行 `ra init` 或在设置中填入 API Key（当前默认执行器非 pi）',
+  };
+}
+
+export function createRouterLlmClient(config: AppConfig): RouterLlmClient {
+  const { provider, model, thinking, baseUrl, timeoutMs } = config.routerLlm;
+  const piCreds = discoverPiCredentials();
+  const resolvedEnvBaseUrl = baseUrl || process.env.ROUTER_LLM_BASE_URL;
+
+  if (provider === 'openai') {
+    const key =
+      process.env.ROUTER_LLM_API_KEY ||
+      process.env.DASHSCOPE_API_KEY ||
+      process.env.OPENAI_API_KEY ||
+      piCreds?.apiKey;
+    if (!key) {
+      throw new Error(
+        '未设置 OPENAI_API_KEY、DASHSCOPE_API_KEY 或 ROUTER_LLM_API_KEY，请运行 `ra init` 或在设置中配置',
+      );
+    }
+    const resolvedBaseUrl =
+      resolvedEnvBaseUrl ||
+      (process.env.DASHSCOPE_API_KEY && !process.env.OPENAI_API_KEY
+        ? DASHSCOPE_COMPATIBLE_BASE_URL
+        : undefined) ||
+      piCreds?.baseUrl ||
+      'https://api.openai.com/v1';
     return new OpenAiCompatibleClient(
       key,
       resolvedBaseUrl,
@@ -385,13 +703,31 @@ export function createRouterLlmClient(config: AppConfig): RouterLlmClient {
   if (provider === 'gemini') {
     const key = process.env.ROUTER_LLM_API_KEY || process.env.GEMINI_API_KEY;
     if (!key) throw new Error('未设置 GEMINI_API_KEY 或 ROUTER_LLM_API_KEY');
-    return new GeminiRestClient(key, model || 'gemini-2.5-flash', timeoutMs);
+    return new GeminiRestClient(key, model || 'gemini-2.5-flash', timeoutMs, resolvedEnvBaseUrl);
   }
 
   if (provider === 'anthropic') {
     const key = process.env.ROUTER_LLM_API_KEY || process.env.ANTHROPIC_API_KEY;
     if (!key) throw new Error('未设置 ANTHROPIC_API_KEY 或 ROUTER_LLM_API_KEY');
-    return new AnthropicRestClient(key, model || 'claude-3-5-haiku-latest', timeoutMs);
+    return new AnthropicRestClient(
+      key,
+      model || 'claude-3-5-haiku-latest',
+      timeoutMs,
+      resolvedEnvBaseUrl,
+    );
+  }
+
+  if (provider === 'ollama') {
+    const resolvedBaseUrl = resolveOllamaBaseUrl(baseUrl);
+    const key = process.env.OLLAMA_API_KEY || 'ollama';
+    return new OpenAiCompatibleClient(
+      key,
+      resolvedBaseUrl,
+      model || 'qwen2.5:7b',
+      timeoutMs,
+      thinking,
+      'ollama',
+    );
   }
 
   if (provider === 'pi') {
@@ -403,23 +739,37 @@ export function createRouterLlmClient(config: AppConfig): RouterLlmClient {
     );
   }
 
-  // auto 自动选择优先级：自定义 OpenAI-compatible -> Gemini -> OpenAI -> Anthropic -> 本机 pi/aliyun 凭据直连 HTTP -> pi CLI 兜底
+  // auto 自动选择优先级：
+  // 自定义 OpenAI-compatible -> DashScope -> Gemini -> OpenAI -> Anthropic -> 本机 ~/.pi/agent 任意凭据 -> pi CLI 兜底
   const customOpenAiKey = process.env.ROUTER_LLM_API_KEY || process.env.DASHSCOPE_API_KEY;
-  if (customOpenAiKey && (baseUrl || process.env.ROUTER_LLM_BASE_URL)) {
-    const resolvedBaseUrl = baseUrl || process.env.ROUTER_LLM_BASE_URL!;
+  if (customOpenAiKey && resolvedEnvBaseUrl) {
     return new OpenAiCompatibleClient(
       customOpenAiKey,
-      resolvedBaseUrl,
-      resolveDefaultOpenAiModel(resolvedBaseUrl, model),
+      resolvedEnvBaseUrl,
+      resolveDefaultOpenAiModel(resolvedEnvBaseUrl, model),
+      timeoutMs,
+      thinking,
+    );
+  }
+  if (process.env.DASHSCOPE_API_KEY) {
+    return new OpenAiCompatibleClient(
+      process.env.DASHSCOPE_API_KEY,
+      DASHSCOPE_COMPATIBLE_BASE_URL,
+      resolveDefaultOpenAiModel(DASHSCOPE_COMPATIBLE_BASE_URL, model),
       timeoutMs,
       thinking,
     );
   }
   if (process.env.GEMINI_API_KEY) {
-    return new GeminiRestClient(process.env.GEMINI_API_KEY, model || 'gemini-2.5-flash', timeoutMs);
+    return new GeminiRestClient(
+      process.env.GEMINI_API_KEY,
+      model || 'gemini-2.5-flash',
+      timeoutMs,
+      resolvedEnvBaseUrl,
+    );
   }
   if (process.env.OPENAI_API_KEY) {
-    const resolvedBaseUrl = baseUrl || 'https://api.openai.com/v1';
+    const resolvedBaseUrl = resolvedEnvBaseUrl || 'https://api.openai.com/v1';
     return new OpenAiCompatibleClient(
       process.env.OPENAI_API_KEY,
       resolvedBaseUrl,
@@ -433,16 +783,36 @@ export function createRouterLlmClient(config: AppConfig): RouterLlmClient {
       process.env.ANTHROPIC_API_KEY,
       model || 'claude-3-5-haiku-latest',
       timeoutMs,
+      resolvedEnvBaseUrl,
     );
   }
-  if (piCreds.apiKey && piCreds.baseUrl) {
-    return new OpenAiCompatibleClient(
-      piCreds.apiKey,
-      piCreds.baseUrl,
-      resolveDefaultOpenAiModel(piCreds.baseUrl, model),
-      timeoutMs,
-      thinking,
-    );
+  if (piCreds?.apiKey) {
+    const pLower = piCreds.provider.toLowerCase();
+    if (pLower.includes('google') || pLower.includes('gemini')) {
+      return new GeminiRestClient(
+        piCreds.apiKey,
+        model || 'gemini-2.5-flash',
+        timeoutMs,
+        resolvedEnvBaseUrl ?? piCreds.baseUrl ?? undefined,
+      );
+    }
+    if (pLower.includes('anthropic') || pLower.includes('claude')) {
+      return new AnthropicRestClient(
+        piCreds.apiKey,
+        model || 'claude-3-5-haiku-latest',
+        timeoutMs,
+        resolvedEnvBaseUrl ?? piCreds.baseUrl ?? undefined,
+      );
+    }
+    if (piCreds.baseUrl) {
+      return new OpenAiCompatibleClient(
+        piCreds.apiKey,
+        piCreds.baseUrl,
+        resolveDefaultOpenAiModel(piCreds.baseUrl, model),
+        timeoutMs,
+        thinking,
+      );
+    }
   }
 
   return new PiStatelessClient(
@@ -451,4 +821,32 @@ export function createRouterLlmClient(config: AppConfig): RouterLlmClient {
     thinking ?? config.pi.thinking,
     timeoutMs,
   );
+}
+
+export async function probeRouterLlm(
+  client: RouterLlmClient,
+): Promise<{ ok: boolean; latencyMs: number; label: string; detail: string }> {
+  const start = Date.now();
+  try {
+    const res = await client.completeJson(
+      'You are a connectivity check endpoint. Return ONLY valid JSON {"ok": true}.',
+      'ping',
+    );
+    const latencyMs = Date.now() - start;
+    const ok = Boolean(res && typeof res === 'object');
+    return {
+      ok,
+      latencyMs,
+      label: client.label,
+      detail: ok ? `连接成功 (${latencyMs}ms)` : '返回结构异常',
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - start;
+    return {
+      ok: false,
+      latencyMs,
+      label: client.label,
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
 }

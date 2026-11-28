@@ -280,11 +280,52 @@ describe('RouterDesktopService', () => {
 
     const doctor = await service.runDoctor();
     expect(doctor.workspacePaths).toContain(path.resolve(extraDir));
+    expect(doctor.defaultAgent).toBe('pi');
+    expect(doctor.detectedAgents.length).toBeGreaterThanOrEqual(5);
 
     const removed = service.removeWorkspace('worker-api');
     expect(removed.ok).toBe(true);
     expect(removed.removedId).toBe('worker-api');
     expect(removed.workspaces.map((w) => w.id)).not.toContain('worker-api');
+
+    service.dispose();
+  });
+
+  it('reads/saves settings with hot reload and scans parent directory for repos', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-desktop-settings-'));
+    tmpDirs.push(tmp);
+    const runtime = createMockRuntime(tmp, {});
+    const events: DesktopEvent[] = [];
+
+    const service = new RouterDesktopService(
+      runtime,
+      { onEvent: (e) => events.push(e) },
+      {
+        dbPath: ':memory:',
+        configPath: runtime.configPath,
+        logsDir: path.join(tmp, 'logs'),
+        enableExternalDbWatch: false,
+      },
+    );
+
+    const settings = await service.getSettings();
+    expect(settings.defaultAgent).toBe('pi');
+    expect(settings.routerLlm.provider).toBe('auto');
+
+    const saved = await service.saveSettings({
+      defaultAgent: 'claude-code',
+      routerLlm: { provider: 'ollama', model: 'qwen2.5:7b' },
+      secrets: { OPENAI_API_KEY: 'sk-desktop-secret-9999' },
+    });
+    expect(saved.defaultAgent).toBe('claude-code');
+    expect(saved.routerLlm.provider).toBe('ollama');
+    expect(saved.secrets.OPENAI_API_KEY?.configured).toBe(true);
+    expect(saved.secrets.OPENAI_API_KEY?.masked).toBe('sk-d...9999');
+
+    const scanParent = path.join(tmp, 'projects');
+    fs.mkdirSync(path.join(scanParent, 'repo-one', '.git'), { recursive: true });
+    const candidates = service.scanWorkspaceDir(scanParent);
+    expect(candidates.map((c) => c.name)).toEqual(['repo-one']);
 
     service.dispose();
   });

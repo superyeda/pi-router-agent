@@ -1,10 +1,11 @@
 import fs from 'node:fs';
+import { AdapterRegistry, createAdapterRegistry } from '../adapters/registry.js';
 import type { AgentAdapter, AgentRunResult, AgentStreamCallbacks } from '../adapters/types.js';
 import { type AppConfig, loadConfig, normalizeWorkspacePath, saveConfig } from '../config/config.js';
 import { scanWorkspaces } from '../discovery/workspace-scanner.js';
 import { generateSessionCardUpdate } from '../router/card-updater.js';
 import { createDecisionClientFromConfig } from '../router/decision-client.js';
-import type { RouterLlmClient } from '../router/llm-client.js';
+import { createRouterLlmClient, type RouterLlmClient } from '../router/llm-client.js';
 import { RouterEngine } from '../router/router-engine.js';
 import type { RoutingCandidate, RoutingDecision } from '../router/types.js';
 import type { AuditRepo } from '../store/audit-repo.js';
@@ -70,9 +71,11 @@ export function buildCarryOverPrompt(source: SessionCard, newPrompt: string): st
 }
 
 export class RouterDispatcher {
-  private readonly engine: RouterEngine;
-  private readonly cardClient: RouterLlmClient;
-  readonly routerModelLabel: string;
+  private engine!: RouterEngine;
+  private cardClient!: RouterLlmClient;
+  private registry: AdapterRegistry | null = null;
+  private singleAdapter: AgentAdapter | null = null;
+  routerModelLabel = '';
 
   constructor(
     private readonly config: AppConfig,
@@ -80,24 +83,56 @@ export class RouterDispatcher {
     private readonly sessionRepo: SessionRepo,
     private readonly auditRepo: AuditRepo,
     llmClient: RouterLlmClient,
-    private readonly adapter: AgentAdapter,
-    metrics?: RouterMetricsRepo,
+    adapterOrRegistry: AgentAdapter | AdapterRegistry,
+    private readonly metrics?: RouterMetricsRepo,
     private readonly configPath?: string,
   ) {
-    const rawDecisionClient = createDecisionClientFromConfig(config);
+    if (adapterOrRegistry instanceof AdapterRegistry) {
+      this.registry = adapterOrRegistry;
+    } else {
+      this.singleAdapter = adapterOrRegistry;
+    }
+    this.initClients(llmClient);
+  }
+
+  private initClients(llmClient: RouterLlmClient): void {
+    const rawDecisionClient = createDecisionClientFromConfig(this.config);
     const trackedDecision = rawDecisionClient
-      ? (metrics?.trackDecision(rawDecisionClient) ?? rawDecisionClient)
+      ? (this.metrics?.trackDecision(rawDecisionClient) ?? rawDecisionClient)
       : undefined;
     this.routerModelLabel = trackedDecision
       ? `hybrid(${trackedDecision.label} + ${llmClient.label})`
       : llmClient.label;
     this.engine = new RouterEngine(
-      config,
-      metrics?.track(llmClient, 'routing') ?? llmClient,
+      this.config,
+      this.metrics?.track(llmClient, 'routing') ?? llmClient,
       undefined,
       trackedDecision,
     );
-    this.cardClient = metrics?.track(llmClient, 'session_card') ?? llmClient;
+    this.cardClient = this.metrics?.track(llmClient, 'session_card') ?? llmClient;
+  }
+
+  reloadConfig(nextConfig: AppConfig, nextLlmClient?: RouterLlmClient): void {
+    Object.assign(this.config, nextConfig);
+    if (this.registry) {
+      this.registry = createAdapterRegistry(this.config);
+    }
+    const llm = nextLlmClient ?? createRouterLlmClient(this.config);
+    this.initClients(llm);
+  }
+
+  private resolveWorkspaceAdapter(workspaceId: string): AgentAdapter {
+    if (this.registry) {
+      return this.registry.getForWorkspace(workspaceId);
+    }
+    return this.singleAdapter!;
+  }
+
+  private resolveSessionAdapter(session: SessionCard): AgentAdapter {
+    if (this.registry) {
+      return this.registry.get(session.adapter);
+    }
+    return this.singleAdapter!;
   }
 
   private syncWorkspacesFromDisk(): void {
@@ -360,15 +395,25 @@ export class RouterDispatcher {
     });
 
     try {
-      const runResult = await this.adapter.run(
+      const adapter = this.resolveSessionAdapter(plan.session);
+      const runResult = await adapter.run(
         {
           cwd: plan.workspace.path,
           externalSessionId: plan.session.externalSessionId,
           prompt: plan.effectivePrompt,
           title: plan.isNewSession ? plan.session.title : undefined,
+          isNewSession: plan.isNewSession,
         },
         options?.streamCallbacks,
       );
+
+      if (
+        runResult.externalSessionId &&
+        runResult.externalSessionId !== plan.session.externalSessionId
+      ) {
+        this.sessionRepo.updateExternalSessionId(plan.session.id, runResult.externalSessionId);
+        plan.session.externalSessionId = runResult.externalSessionId;
+      }
 
       const latestCard = this.sessionRepo.getById(plan.session.id) ?? plan.session;
       const patch = await generateSessionCardUpdate(this.cardClient, {
@@ -469,6 +514,8 @@ export class RouterDispatcher {
       return { session: existing, effectivePrompt: decision.cleanedPrompt, isNewSession: false };
     }
 
+    const defaultAdapterName = this.resolveWorkspaceAdapter(workspace.id).name;
+
     if (decision.action === 'carry_over' && decision.sourceSessionId) {
       const source = this.sessionRepo.getById(decision.sourceSessionId);
       const effectivePrompt = source
@@ -479,7 +526,7 @@ export class RouterDispatcher {
           id: 'new',
           seq: 0,
           externalSessionId: 'dry-run',
-          adapter: 'pi',
+          adapter: defaultAdapterName,
           workspaceId: workspace.id,
           title: decision.suggestedTitle,
           summary: '',
@@ -498,6 +545,7 @@ export class RouterDispatcher {
         title: decision.suggestedTitle,
         summary: source?.summary ?? '',
         touchedModules: source?.touchedModules ?? [],
+        adapter: defaultAdapterName,
       });
       return { session: created, effectivePrompt, isNewSession: true };
     }
@@ -508,7 +556,7 @@ export class RouterDispatcher {
           id: 'new',
           seq: 0,
           externalSessionId: 'dry-run',
-          adapter: 'pi',
+          adapter: defaultAdapterName,
           workspaceId: workspace.id,
           title: decision.suggestedTitle,
           summary: '',
@@ -527,6 +575,7 @@ export class RouterDispatcher {
     const created = this.sessionRepo.create({
       workspaceId: workspace.id,
       title: decision.suggestedTitle,
+      adapter: defaultAdapterName,
     });
     return { session: created, effectivePrompt: decision.cleanedPrompt, isNewSession: true };
   }

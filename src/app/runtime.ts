@@ -1,4 +1,5 @@
-import { PiAdapter } from '../adapters/pi-adapter.js';
+import { type AdapterRegistry, createAdapterRegistry } from '../adapters/registry.js';
+import type { AgentAdapter } from '../adapters/types.js';
 import { type AppConfig, getConfigPath, loadConfig } from '../config/config.js';
 import { createRouterLlmClient, type RouterLlmClient } from '../router/llm-client.js';
 import { AuditRepo } from '../store/audit-repo.js';
@@ -19,8 +20,10 @@ export interface RouterRuntime {
   jobRepo: JobRepo;
   routerMetricsRepo: RouterMetricsRepo;
   llmClient: RouterLlmClient;
-  adapter: PiAdapter;
+  adapters: AdapterRegistry;
+  adapter: AgentAdapter;
   dispatcher: RouterDispatcher;
+  reloadConfig(nextConfig?: AppConfig): AppConfig;
   close(): void;
 }
 
@@ -38,20 +41,21 @@ export function createRuntime(options?: CreateRuntimeOptions): RouterRuntime {
   const auditRepo = new AuditRepo(db);
   const jobRepo = new JobRepo(db);
   const routerMetricsRepo = new RouterMetricsRepo(db);
-  const llmClient = createRouterLlmClient(config);
-  const adapter = new PiAdapter(config.pi);
+  let llmClient = createRouterLlmClient(config);
+  let adapters = createAdapterRegistry(config);
+  let adapter = adapters.getDefault();
   const dispatcher = new RouterDispatcher(
     config,
     workspaceRepo,
     sessionRepo,
     auditRepo,
     llmClient,
-    adapter,
+    adapters,
     routerMetricsRepo,
     configPath,
   );
 
-  return {
+  const runtime: RouterRuntime = {
     config,
     configPath,
     db,
@@ -60,11 +64,28 @@ export function createRuntime(options?: CreateRuntimeOptions): RouterRuntime {
     auditRepo,
     jobRepo,
     routerMetricsRepo,
-    llmClient,
-    adapter,
+    get llmClient() {
+      return llmClient;
+    },
+    get adapters() {
+      return adapters;
+    },
+    get adapter() {
+      return adapter;
+    },
     dispatcher,
+    reloadConfig(nextConfig?: AppConfig): AppConfig {
+      const reloaded = nextConfig ?? loadConfig(configPath);
+      llmClient = createRouterLlmClient(reloaded);
+      adapters = createAdapterRegistry(reloaded);
+      adapter = adapters.getDefault();
+      dispatcher.reloadConfig(reloaded, llmClient);
+      return config;
+    },
     close() {
       db.close();
     },
   };
+
+  return runtime;
 }

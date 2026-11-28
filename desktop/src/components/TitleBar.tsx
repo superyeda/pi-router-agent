@@ -4,6 +4,7 @@ import {
   Layers,
   MessageSquareText,
   RefreshCw,
+  Settings,
   Stethoscope,
 } from 'lucide-react';
 import { motion } from 'motion/react';
@@ -20,6 +21,7 @@ interface TitleBarProps {
   refreshing: boolean;
   onRefreshWorkspaces: () => void;
   onOpenDoctor: () => void;
+  onOpenSettings: () => void;
 }
 
 const TABS: Array<{ id: MainView; label: string; icon: typeof Activity }> = [
@@ -38,6 +40,7 @@ export function TitleBar({
   refreshing,
   onRefreshWorkspaces,
   onOpenDoctor,
+  onOpenSettings,
 }: TitleBarProps) {
   const runningCount = stats.running.length;
   const queuedCount = stats.queued.length;
@@ -139,11 +142,21 @@ export function TitleBar({
         <button
           type="button"
           onClick={onOpenDoctor}
-          title="环境自检与设置 (Doctor)"
+          title="环境自检 (Doctor)"
           className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 text-[11.5px] text-zinc-300 transition-colors hover:border-white/15 hover:bg-white/[0.08] hover:text-white"
         >
           <Stethoscope className="h-3.5 w-3.5 text-indigo-300" />
           <span className="hidden md:inline">自检</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title="引擎与路由模型设置"
+          className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 text-[11.5px] text-zinc-300 transition-colors hover:border-white/15 hover:bg-white/[0.08] hover:text-white"
+        >
+          <Settings className="h-3.5 w-3.5 text-cyan-300" />
+          <span className="hidden md:inline">设置</span>
         </button>
       </div>
     </header>

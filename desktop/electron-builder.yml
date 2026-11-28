@@ -10,6 +10,17 @@ mac:
   category: public.app-category.developer-tools
   target:
     - dir
+    - dmg
+    - zip
   darkModeSupport: true
   extendInfo:
     LSUIElement: false
+win:
+  icon: build/icon.png
+  target:
+    - nsis
+linux:
+  icon: build/icon.png
+  category: Development
+  target:
+    - AppImage

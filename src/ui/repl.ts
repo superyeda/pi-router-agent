@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import readline from 'node:readline/promises';
 import pc from 'picocolors';
+import type { AdapterRegistry } from '../adapters/registry.js';
 import type { AgentAdapter, AgentStreamCallbacks } from '../adapters/types.js';
 import type { RouterDispatcher } from '../app/dispatcher.js';
 import { JobManager } from '../app/job-manager.js';
@@ -48,6 +49,7 @@ export interface ReplDeps {
   auditRepo: AuditRepo;
   jobRepo: JobRepo;
   adapter: AgentAdapter;
+  adapters?: AdapterRegistry;
   verbose?: boolean;
 }
 
@@ -284,12 +286,17 @@ export async function startRepl(deps: ReplDeps): Promise<void> {
           terminal.writeOutput(pc.red(`工作区不存在: ${target.workspaceId}`));
           return;
         }
+        const targetAdapter = deps.adapters ? deps.adapters.get(target.adapter) : deps.adapter;
         interactChain = interactChain.then(async () => {
           await terminal.suspendForInteractive(async () => {
-            console.log(pc.dim(`正在切入 pi 原生会话 #${target.id} (${ws.id})...`));
-            await deps.adapter.attach(ws.path, target.externalSessionId);
+            console.log(
+              pc.dim(`正在切入 ${targetAdapter.displayName ?? targetAdapter.name} 原生会话 #${target.id} (${ws.id})...`),
+            );
+            await targetAdapter.attach(ws.path, target.externalSessionId);
           });
-          terminal.writeOutput(pc.dim(`已从 pi 原生会话 #${target.id} 返回统一入口。`));
+          terminal.writeOutput(
+            pc.dim(`已从 ${targetAdapter.displayName ?? targetAdapter.name} 原生会话 #${target.id} 返回统一入口。`),
+          );
         });
         return;
       }

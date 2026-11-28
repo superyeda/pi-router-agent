@@ -3,6 +3,7 @@ import type { AppConfig } from '../config/config.js';
 import { JsonlFramer } from './jsonl-framer.js';
 import type {
   AgentAdapter,
+  AgentAttachSpec,
   AgentRunRequest,
   AgentRunResult,
   AgentStreamCallbacks,
@@ -190,8 +191,17 @@ export class PiStreamAccumulator {
 
 export class PiAdapter implements AgentAdapter {
   readonly name = 'pi' as const;
+  readonly displayName = 'Pi CLI';
 
   constructor(private readonly piConfig: PiConfig) {}
+
+  buildAttachSpec(cwd: string, externalSessionId: string): AgentAttachSpec {
+    return {
+      binary: this.piConfig.binary,
+      args: buildPiAttachArgs(this.piConfig, externalSessionId),
+      cwd,
+    };
+  }
 
   async run(
     request: AgentRunRequest,

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  AgentAdapterName,
   DesktopEvent,
   FixTargetRequest,
   InitialSnapshot,
@@ -50,6 +51,9 @@ export interface RouterUiState {
   routingInFlight: number;
   quickLaunchShortcut: string;
   carryOverTurnLimit: number;
+  defaultAgent: AgentAdapterName;
+  routerModelLabel: string;
+  needsSetup: boolean;
   recentlyCompletedJobIds: Record<string, boolean>;
   dryRunResult: DryRunResult | null;
   toasts: ToastNotice[];
@@ -95,6 +99,9 @@ export function useRouterStore() {
     routingInFlight: 0,
     quickLaunchShortcut: 'CommandOrControl+Shift+R',
     carryOverTurnLimit: 12,
+    defaultAgent: 'pi',
+    routerModelLabel: '',
+    needsSetup: false,
     recentlyCompletedJobIds: {},
     dryRunResult: null,
     toasts: [],
@@ -187,6 +194,9 @@ export function useRouterStore() {
         routingInFlight: snap.routingInFlight ?? 0,
         quickLaunchShortcut: snap.quickLaunchShortcut ?? prev.quickLaunchShortcut,
         carryOverTurnLimit: snap.carryOverTurnLimit ?? prev.carryOverTurnLimit,
+        defaultAgent: snap.defaultAgent ?? prev.defaultAgent,
+        routerModelLabel: snap.routerModelLabel ?? prev.routerModelLabel,
+        needsSetup: Boolean(snap.needsSetup),
       };
     });
   }, []);

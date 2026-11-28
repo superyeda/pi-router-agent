@@ -14,10 +14,11 @@ import {
 import { createRuntime } from 'pi-router-agent/core';
 import type { DesktopEvent } from '../shared/ipc-types.js';
 import { RouterDesktopService } from './desktop-service.js';
-import { hydrateMacOsPath } from './env-path.js';
+import { hydrateShellEnvironment } from './env-path.js';
 import { registerIpcHandlers } from './ipc.js';
 
-const QUICK_LAUNCH_SHORTCUT = 'CommandOrControl+Shift+R';
+const DEFAULT_SHORTCUT = 'CommandOrControl+Shift+R';
+let activeShortcut = DEFAULT_SHORTCUT;
 
 let mainWindow: BrowserWindow | null = null;
 let quickWindow: BrowserWindow | null = null;
@@ -136,6 +137,7 @@ function clearUnreadCompletions(): void {
 
 function createMainWindow(): BrowserWindow {
   const preloadPath = path.join(__dirname, '../preload/index.cjs');
+  const isMac = process.platform === 'darwin';
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -143,11 +145,15 @@ function createMainWindow(): BrowserWindow {
     minHeight: 620,
     show: false,
     title: 'RouterAgent',
-    backgroundColor: '#00000000',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 15 },
-    vibrancy: 'under-window',
-    visualEffectState: 'active',
+    backgroundColor: isMac ? '#00000000' : '#0b0e14',
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 16, y: 15 },
+          vibrancy: 'under-window' as const,
+          visualEffectState: 'active' as const,
+        }
+      : {}),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,
@@ -308,6 +314,38 @@ async function pickWorkspaceDirs(): Promise<string[] | null> {
   return result.filePaths;
 }
 
+async function pickSingleDir(): Promise<string | null> {
+  const options: Electron.OpenDialogOptions = {
+    title: '选择包含多个项目的父目录',
+    buttonLabel: '扫描此目录',
+    properties: ['openDirectory'],
+  };
+  const result =
+    mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options);
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+  return result.filePaths[0] ?? null;
+}
+
+function registerQuickShortcut(shortcut: string): void {
+  globalShortcut.unregisterAll();
+  const target = shortcut.trim() || DEFAULT_SHORTCUT;
+  try {
+    globalShortcut.register(target, () => {
+      toggleQuickWindow();
+    });
+    activeShortcut = target;
+  } catch {
+    globalShortcut.register(DEFAULT_SHORTCUT, () => {
+      toggleQuickWindow();
+    });
+    activeShortcut = DEFAULT_SHORTCUT;
+  }
+}
+
 function setupTray(): void {
   tray = new Tray(createTrayIcon());
   updateTrayDisplay();
@@ -322,12 +360,16 @@ if (gotSingleInstanceLock) {
         app.dock?.setIcon(dockIcon);
       }
     }
-    hydrateMacOsPath();
+    hydrateShellEnvironment();
 
     const runtime = createRuntime();
+    activeShortcut = runtime.config.desktop?.quickLaunchShortcut ?? DEFAULT_SHORTCUT;
     service = new RouterDesktopService(
       runtime,
       {
+        onShortcutChanged(nextShortcut) {
+          registerQuickShortcut(nextShortcut);
+        },
         onEvent(event) {
           broadcastEvent(event);
           if (
@@ -379,7 +421,7 @@ if (gotSingleInstanceLock) {
           }
         },
       },
-      { quickLaunchShortcut: QUICK_LAUNCH_SHORTCUT },
+      { quickLaunchShortcut: activeShortcut },
     );
 
     registerIpcHandlers(service, {
@@ -387,15 +429,14 @@ if (gotSingleInstanceLock) {
       hideQuickWindow,
       resizeQuickWindow,
       pickWorkspaceDirs,
+      pickSingleDir,
     });
 
     mainWindow = createMainWindow();
     quickWindow = createQuickWindow();
     setupTray();
 
-    globalShortcut.register(QUICK_LAUNCH_SHORTCUT, () => {
-      toggleQuickWindow();
-    });
+    registerQuickShortcut(activeShortcut);
 
     app.on('activate', () => {
       openMainWindow();

@@ -1,5 +1,37 @@
-export type { AgentAdapter, AgentRunRequest, AgentRunResult, AgentStreamCallbacks } from './adapters/types.js';
-export { buildPiAttachArgs, PiAdapter } from './adapters/pi-adapter.js';
+export type {
+  AgentAdapter,
+  AgentAdapterName,
+  AgentAttachSpec,
+  AgentRunRequest,
+  AgentRunResult,
+  AgentStreamCallbacks,
+} from './adapters/types.js';
+export { buildPiAttachArgs, buildPiRunArgs, PiAdapter } from './adapters/pi-adapter.js';
+export {
+  buildClaudeAttachArgs,
+  buildClaudeRunArgs,
+  ClaudeCodeAdapter,
+  ClaudeStreamAccumulator,
+} from './adapters/claude-code-adapter.js';
+export {
+  buildCodexAttachArgs,
+  buildCodexRunArgs,
+  CodexAdapter,
+  CodexStreamAccumulator,
+} from './adapters/codex-adapter.js';
+export {
+  buildGeminiAttachArgs,
+  buildGeminiRunArgs,
+  GeminiCliAdapter,
+  GeminiStreamAccumulator,
+} from './adapters/gemini-cli-adapter.js';
+export { CustomAgentAdapter, interpolateTemplateArgs } from './adapters/custom-adapter.js';
+export {
+  AdapterRegistry,
+  createAdapterRegistry,
+  detectInstalledAgents,
+  type DetectedAgentInfo,
+} from './adapters/registry.js';
 export {
   buildCarryOverPrompt,
   type ClarifyHandler,
@@ -17,7 +49,9 @@ export {
 } from './app/job-manager.js';
 export { createRuntime, type CreateRuntimeOptions, type RouterRuntime } from './app/runtime.js';
 export {
+  type AgentType,
   type AppConfig,
+  BUILTIN_AGENT_TYPES,
   getConfigPath,
   getDbPath,
   getHomeDir,
@@ -25,6 +59,20 @@ export {
   normalizeWorkspacePath,
   saveConfig,
 } from './config/config.js';
+export {
+  discoverPiCredentials,
+  type DiscoveredPiCredentials,
+  getEnvFilePath,
+  KNOWN_SECRET_ENV_KEYS,
+  loadDotEnvIntoProcess,
+  maskSecret,
+  parseDotEnv,
+  readDotEnvMap,
+  readSecretEnvStatus,
+  saveSecretEnvVars,
+  type SecretEnvStatusItem,
+} from './config/env-store.js';
+export { discoverGitReposInDir, type DiscoveredWorkspaceRepo } from './discovery/workspace-scanner.js';
 export {
   createDecisionClientFromConfig,
   createSystemOneClient,
@@ -39,8 +87,12 @@ export {
 export { type ExplicitParseResult, parseExplicitSignals } from './router/explicit-parser.js';
 export {
   createRouterLlmClient,
+  DASHSCOPE_COMPATIBLE_BASE_URL,
+  describeRouterLlmResolution,
   OPTIMAL_DASHSCOPE_ROUTER_MODEL,
+  probeRouterLlm,
   type RouterLlmClient,
+  type RouterLlmResolution,
   type RouterTokenUsage,
 } from './router/llm-client.js';
 export {
@@ -57,7 +109,11 @@ export type { RoutingCandidate, RoutingDecision } from './router/types.js';
 export { AuditRepo, type RoutingLogRecord } from './store/audit-repo.js';
 export { openDatabase, type RouterDb } from './store/db.js';
 export { JobRepo, type JobRecord, type JobStatus } from './store/job-repo.js';
-export { type RouterCallKind, RouterMetricsRepo, type RouterMetricsRow } from './store/router-metrics-repo.js';
+export {
+  type RouterCallKind,
+  RouterMetricsRepo,
+  type RouterMetricsRow,
+} from './store/router-metrics-repo.js';
 export {
   SessionRepo,
   type SessionCard,

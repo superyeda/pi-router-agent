@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { AgentAdapterName } from '../adapters/types.js';
 import type { RouterDb } from './db.js';
 
 export type SessionStatus = 'active' | 'waiting' | 'done' | 'archived';
@@ -8,7 +9,7 @@ export interface SessionCard {
   id: string;
   seq: number;
   externalSessionId: string;
-  adapter: 'pi';
+  adapter: AgentAdapterName;
   workspaceId: string;
   title: string;
   summary: string;
@@ -24,7 +25,7 @@ interface SessionRow {
   id: string;
   seq: number;
   external_session_id: string;
-  adapter: 'pi';
+  adapter: AgentAdapterName;
   workspace_id: string;
   title: string;
   summary: string;
@@ -60,7 +61,7 @@ export interface CreateSessionInput {
   summary?: string;
   touchedModules?: string[];
   externalSessionId?: string;
-  adapter?: 'pi';
+  adapter?: AgentAdapterName;
   now?: string;
 }
 
@@ -213,6 +214,12 @@ export class SessionRepo {
 
   releaseLock(id: string): void {
     this.db.prepare("UPDATE sessions SET run_state = 'idle' WHERE id = ?").run(id);
+  }
+
+  updateExternalSessionId(id: string, externalSessionId: string): void {
+    this.db
+      .prepare('UPDATE sessions SET external_session_id = ? WHERE id = ?')
+      .run(externalSessionId, id);
   }
 
   resetStaleLocks(): number {

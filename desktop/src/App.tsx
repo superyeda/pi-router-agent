@@ -1,4 +1,4 @@
-import { X } from 'lucide-react';
+import { FolderPlus, Settings, Sparkles, X } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { useMemo, useState } from 'react';
 import type { JobRecord } from '../shared/ipc-types.js';
@@ -9,6 +9,7 @@ import { FixModal } from './components/FixModal.js';
 import { MissionFeed } from './components/MissionFeed.js';
 import { RouterMetrics } from './components/RouterMetrics.js';
 import { SessionDetail } from './components/SessionDetail.js';
+import { SettingsModal } from './components/SettingsModal.js';
 import { Sidebar } from './components/Sidebar.js';
 import { TitleBar } from './components/TitleBar.js';
 import { WorkspaceGrid } from './components/WorkspaceGrid.js';
@@ -35,9 +36,12 @@ export function App() {
     dismissToast,
     pauseToast,
     resumeToast,
+    pushToast,
   } = useRouterStore();
 
   const [doctorOpen, setDoctorOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [setupBannerDismissed, setSetupBannerDismissed] = useState(false);
   const [fixingJob, setFixingJob] = useState<JobRecord | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [draftPrefix, setDraftPrefix] = useState<string | null>(null);
@@ -93,6 +97,7 @@ export function App() {
           refreshing={refreshing}
           onRefreshWorkspaces={() => void handleRefresh()}
           onOpenDoctor={() => setDoctorOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
         />
 
         <div className="relative z-10 flex min-h-0 flex-1">
@@ -114,6 +119,46 @@ export function App() {
           />
 
           <main className="flex min-w-0 flex-1 flex-col">
+            {!state.loading && state.needsSetup && !setupBannerDismissed && (
+              <div className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-xl border border-indigo-400/25 bg-indigo-500/10 px-3.5 py-2 text-xs text-indigo-100">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 shrink-0 text-cyan-300" />
+                  <span>
+                    {state.workspaces.length === 0
+                      ? '尚未添加项目工作区：请先添加本地代码仓库，或打开设置配置默认 Agent 与路由模型。'
+                      : '尚未配置直连路由模型 API Key：可在设置中 1-click 选择 OpenAI / Gemini / Anthropic / Ollama。'}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {state.workspaces.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void pickWorkspaces()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-medium hover:bg-white/15"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" />
+                      添加工作区
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-500 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-400"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                    打开设置
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="关闭引导提示"
+                    onClick={() => setSetupBannerDismissed(true)}
+                    className="rounded p-1 text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
             <RouterMetrics rows={state.routerMetrics} />
             {activeView === 'feed' && (
               <MissionFeed
@@ -192,7 +237,23 @@ export function App() {
         />
 
         {/* 环境自检原生 Modal Dialog */}
-        <DoctorDrawer open={doctorOpen} onClose={() => setDoctorOpen(false)} />
+        <DoctorDrawer
+          open={doctorOpen}
+          onClose={() => setDoctorOpen(false)}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+
+        {/* 全局引擎与路由设置 Modal Dialog */}
+        <SettingsModal
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          onSaved={(saved) =>
+            pushToast('success', `配置已生效：${saved.defaultAgent} · ${saved.routerResolution.label}`)
+          }
+          onWorkspacesImported={(count) => {
+            if (count > 0) pushToast('success', `已批量导入 ${count} 个工作区`);
+          }}
+        />
 
         {/* 轻量右上角 Toast 反馈 */}
         <div

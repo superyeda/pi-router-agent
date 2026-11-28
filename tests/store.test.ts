@@ -26,7 +26,8 @@ describe('config & store layer', () => {
     const defaults = loadConfig(cfgPath);
     expect(defaults.workspaces).toEqual([]);
     expect(defaults.routerLlm.thinking).toBe('off');
-    expect(defaults.decisionPreRouter.enabled).toBe(true);
+    expect(defaults.agent.default).toBe('pi');
+    expect(defaults.decisionPreRouter.enabled).toBe(false);
     expect(defaults.decisionPreRouter.model).toBe('decision-model-preview');
     expect(defaults.routing.autoExecuteThreshold).toBe(0.8);
     expect(defaults.routing.carryOverTurnLimit).toBe(12);
@@ -34,8 +35,8 @@ describe('config & store layer', () => {
 
     const prevFlag = process.env.ROUTER_DECISION_PRE_ROUTER;
     try {
-      process.env.ROUTER_DECISION_PRE_ROUTER = 'false';
-      expect(loadConfig(cfgPath).decisionPreRouter.enabled).toBe(false);
+      process.env.ROUTER_DECISION_PRE_ROUTER = 'true';
+      expect(loadConfig(cfgPath).decisionPreRouter.enabled).toBe(true);
     } finally {
       if (prevFlag === undefined) delete process.env.ROUTER_DECISION_PRE_ROUTER;
       else process.env.ROUTER_DECISION_PRE_ROUTER = prevFlag;

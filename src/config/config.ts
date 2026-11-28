@@ -2,9 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { loadDotEnvIntoProcess } from './env-store.js';
+
+export const BUILTIN_AGENT_TYPES = ['pi', 'claude-code', 'codex', 'gemini-cli', 'custom'] as const;
+export type AgentType = (typeof BUILTIN_AGENT_TYPES)[number];
 
 export const RouterLlmConfigSchema = z.object({
-  provider: z.enum(['auto', 'openai', 'gemini', 'anthropic', 'pi']).default('auto'),
+  provider: z.enum(['auto', 'openai', 'gemini', 'anthropic', 'ollama', 'pi']).default('auto'),
   model: z.string().min(1).optional(),
   thinking: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).default('off'),
   baseUrl: z.string().url().optional(),
@@ -18,6 +22,49 @@ export const PiConfigSchema = z.object({
   thinking: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
   sessionDir: z.string().min(1).optional(),
   extraArgs: z.array(z.string()).default([]),
+});
+
+export const ClaudeCodeConfigSchema = z.object({
+  binary: z.string().min(1).default('claude'),
+  model: z.string().min(1).optional(),
+  permissionMode: z
+    .enum(['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions', 'plan'])
+    .default('acceptEdits'),
+  extraArgs: z.array(z.string()).default([]),
+});
+
+export const CodexConfigSchema = z.object({
+  binary: z.string().min(1).default('codex'),
+  model: z.string().min(1).optional(),
+  sandbox: z.enum(['read-only', 'workspace-write', 'danger-full-access']).optional(),
+  extraArgs: z.array(z.string()).default([]),
+});
+
+export const GeminiCliConfigSchema = z.object({
+  binary: z.string().min(1).default('gemini'),
+  model: z.string().min(1).optional(),
+  approvalMode: z.enum(['default', 'auto_edit', 'yolo', 'plan']).default('auto_edit'),
+  extraArgs: z.array(z.string()).default([]),
+});
+
+export const CustomAgentConfigSchema = z.object({
+  binary: z.string().default(''),
+  runArgs: z.array(z.string()).default(['{{prompt}}']),
+  attachArgs: z.array(z.string()).default([]),
+});
+
+export const AgentConfigSchema = z.object({
+  default: z.enum(BUILTIN_AGENT_TYPES).default('pi'),
+  workspaceOverrides: z.record(z.string(), z.enum(BUILTIN_AGENT_TYPES)).default({}),
+  claudeCode: ClaudeCodeConfigSchema.default({}),
+  codex: CodexConfigSchema.default({}),
+  geminiCli: GeminiCliConfigSchema.default({}),
+  custom: CustomAgentConfigSchema.default({}),
+});
+
+export const DesktopConfigSchema = z.object({
+  quickLaunchShortcut: z.string().min(1).default('CommandOrControl+Shift+R'),
+  preferredTerminal: z.string().min(1).optional(),
 });
 
 export const RoutingPolicySchema = z.object({
@@ -44,7 +91,7 @@ export const DecisionFastPathConfigSchema = z.object({
 });
 
 export const DecisionPreRouterConfigSchema = z.object({
-  enabled: z.boolean().default(true),
+  enabled: z.boolean().default(false),
   model: z.string().min(1).default('decision-model-preview'),
   baseUrl: z.string().url().optional(),
   timeoutMs: z.number().int().positive().default(5_000),
@@ -55,7 +102,9 @@ export const DecisionPreRouterConfigSchema = z.object({
 export const AppConfigSchema = z.object({
   workspaces: z.array(z.string().min(1)).default([]),
   routerLlm: RouterLlmConfigSchema.default({}),
+  agent: AgentConfigSchema.default({}),
   pi: PiConfigSchema.default({}),
+  desktop: DesktopConfigSchema.default({}),
   routing: RoutingPolicySchema.default({}),
   decisionPreRouter: DecisionPreRouterConfigSchema.default({}),
 });
@@ -100,6 +149,12 @@ function dedupePaths(paths: string[]): string[] {
 }
 
 export function loadConfig(configPath = getConfigPath()): AppConfig {
+  const envPath = path.join(path.dirname(configPath), '.env');
+  const isCustomOrNonTest = !process.env.VITEST || path.resolve(configPath) !== path.resolve(getConfigPath());
+  if (isCustomOrNonTest && fs.existsSync(envPath)) {
+    loadDotEnvIntoProcess(envPath);
+  }
+
   let raw: unknown = {};
 
   if (fs.existsSync(configPath)) {
@@ -128,7 +183,7 @@ export function loadConfig(configPath = getConfigPath()): AppConfig {
 
   const config = parsed.data;
 
-  // 允许环境变量覆盖常用路由模型设置（不将密钥写入配置文件）
+  // 允许环境变量覆盖常用路由模型及默认 Agent 设置（不将密钥写入配置文件）
   if (process.env.ROUTER_LLM_PROVIDER) {
     const providerCheck = RouterLlmConfigSchema.shape.provider.safeParse(
       process.env.ROUTER_LLM_PROVIDER,
@@ -152,6 +207,13 @@ export function loadConfig(configPath = getConfigPath()): AppConfig {
   }
   if (process.env.ROUTER_LLM_BASE_URL) {
     config.routerLlm.baseUrl = process.env.ROUTER_LLM_BASE_URL;
+  }
+  if (process.env.ROUTER_AGENT_TYPE) {
+    const agentCheck = AgentConfigSchema.shape.default.safeParse(process.env.ROUTER_AGENT_TYPE);
+    if (!agentCheck.success) {
+      throw new Error(`无效的环境变量 ROUTER_AGENT_TYPE: ${process.env.ROUTER_AGENT_TYPE}`);
+    }
+    config.agent.default = agentCheck.data;
   }
   if (process.env.ROUTER_DECISION_PRE_ROUTER) {
     const rawFlag = process.env.ROUTER_DECISION_PRE_ROUTER.trim().toLowerCase();

@@ -32,11 +32,92 @@ const FixTargetSchema = z.object({
   }),
 });
 
+const AgentTypeSchema = z.enum(['pi', 'claude-code', 'codex', 'gemini-cli', 'custom']);
+const RouterProviderSchema = z.enum(['auto', 'openai', 'gemini', 'anthropic', 'ollama', 'pi']);
+
+const SaveSettingsSchema = z.object({
+  defaultAgent: AgentTypeSchema.optional(),
+  workspaceOverrides: z.record(z.string(), AgentTypeSchema).optional(),
+  agents: z
+    .object({
+      pi: z
+        .object({
+          binary: z.string().optional(),
+          model: z.string().optional(),
+          provider: z.string().optional(),
+          thinking: z.string().optional(),
+        })
+        .optional(),
+      claudeCode: z
+        .object({
+          binary: z.string().optional(),
+          model: z.string().optional(),
+          permissionMode: z.string().optional(),
+        })
+        .optional(),
+      codex: z
+        .object({
+          binary: z.string().optional(),
+          model: z.string().optional(),
+          sandbox: z.string().optional(),
+        })
+        .optional(),
+      geminiCli: z
+        .object({
+          binary: z.string().optional(),
+          model: z.string().optional(),
+          approvalMode: z.string().optional(),
+        })
+        .optional(),
+      custom: z
+        .object({
+          binary: z.string().optional(),
+          runArgs: z.array(z.string()).optional(),
+          attachArgs: z.array(z.string()).optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+  routerLlm: z
+    .object({
+      provider: RouterProviderSchema.optional(),
+      model: z.string().optional(),
+      baseUrl: z.string().optional(),
+      thinking: z.string().optional(),
+    })
+    .optional(),
+  decisionPreRouter: z
+    .object({
+      enabled: z.boolean().optional(),
+      model: z.string().optional(),
+      baseUrl: z.string().optional(),
+    })
+    .optional(),
+  desktop: z
+    .object({
+      quickLaunchShortcut: z.string().optional(),
+    })
+    .optional(),
+  secrets: z.record(z.string(), z.string().nullable()).optional(),
+});
+
+const TestConnectionSchema = z
+  .object({
+    provider: RouterProviderSchema.optional(),
+    model: z.string().optional(),
+    baseUrl: z.string().optional(),
+    thinking: z.string().optional(),
+    apiKey: z.string().optional(),
+    secretKeyName: z.string().optional(),
+  })
+  .optional();
+
 export interface WindowControllers {
   openMainWindow: (focusSessionId?: string) => void;
   hideQuickWindow: () => void;
   resizeQuickWindow: (height: number) => void;
   pickWorkspaceDirs: () => Promise<string[] | null>;
+  pickSingleDir: () => Promise<string | null>;
 }
 
 export function registerIpcHandlers(
@@ -94,6 +175,27 @@ export function registerIpcHandlers(
     };
   });
 
+  ipcMain.handle('ra:addWorkspaces', (_evt, rawPaths: unknown) => {
+    const paths = z.array(z.string().min(1)).parse(rawPaths);
+    const res = service.addWorkspaces(paths);
+    return {
+      cancelled: false,
+      ...res,
+    };
+  });
+
+  ipcMain.handle('ra:scanWorkspaceDir', async () => {
+    const dir = await windows.pickSingleDir();
+    if (!dir) {
+      return { cancelled: true, candidates: [] };
+    }
+    return {
+      cancelled: false,
+      parentDir: dir,
+      candidates: service.scanWorkspaceDir(dir),
+    };
+  });
+
   ipcMain.handle('ra:removeWorkspace', (_evt, rawWorkspaceId: unknown) => {
     const workspaceId = z.string().min(1).max(256).parse(rawWorkspaceId);
     return service.removeWorkspace(workspaceId);
@@ -109,8 +211,23 @@ export function registerIpcHandlers(
     return service.attachSession(sessionId);
   });
 
-  ipcMain.handle('ra:runDoctor', () => {
-    return service.runDoctor();
+  ipcMain.handle('ra:runDoctor', (_evt, rawOpts?: unknown) => {
+    const opts = z.object({ probe: z.boolean().optional() }).optional().parse(rawOpts);
+    return service.runDoctor(opts);
+  });
+
+  ipcMain.handle('ra:getSettings', () => {
+    return service.getSettings();
+  });
+
+  ipcMain.handle('ra:saveSettings', (_evt, raw: unknown) => {
+    const req = SaveSettingsSchema.parse(raw);
+    return service.saveSettings(req);
+  });
+
+  ipcMain.handle('ra:testRouterConnection', (_evt, raw?: unknown) => {
+    const req = TestConnectionSchema.parse(raw);
+    return service.testRouterConnection(req);
   });
 
   ipcMain.handle('ra:openMainWindow', (_evt, focusSessionId?: unknown) => {

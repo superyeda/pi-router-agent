@@ -1,10 +1,19 @@
-#!/usr/bin/env -S node --no-warnings=ExperimentalWarning
+#!/usr/bin/env node
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import * as p from '@clack/prompts';
 import { Command } from 'commander';
 import pc from 'picocolors';
+import { detectInstalledAgents } from './adapters/registry.js';
 import { createRuntime } from './app/runtime.js';
-import { getConfigPath, getDbPath, loadConfig, saveConfig } from './config/config.js';
+import { getConfigPath, getDbPath, loadConfig } from './config/config.js';
+import { getEnvFilePath } from './config/env-store.js';
+import { discoverGitReposInDir } from './discovery/workspace-scanner.js';
+import {
+  createRouterLlmClient,
+  describeRouterLlmResolution,
+  probeRouterLlm,
+} from './router/llm-client.js';
 import { promptClarification, promptFixTarget } from './ui/clarifier.js';
 import {
   formatJobTable,
@@ -12,6 +21,7 @@ import {
   formatSessionTable,
   formatWorkspaceTable,
 } from './ui/formatter.js';
+import { runInitWizard } from './ui/init-wizard.js';
 import { createTerminalStreamCallbacks, startRepl } from './ui/repl.js';
 
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
@@ -36,10 +46,10 @@ async function main() {
 
   program
     .name('ra')
-    .description('轻量单入口多工作区 Router-Agent（基于 pi CLI，输入/输出分离并发调度）')
+    .description('轻量单入口多工作区 Router-Agent（支持 Claude Code / Codex / Gemini CLI / Pi）')
     .version(version)
     .argument('[prompt...]', '自然语言需求（留空进入输入/输出分离的并发统一入口）')
-    .option('-n, --dry-run', '仅展示路由决策与置信度，不实际执行 pi', false)
+    .option('-n, --dry-run', '仅展示路由决策与置信度，不实际执行下游 CLI', false)
     .option('-f, --fix', '纠偏并重新派发上一条需求', false)
     .option('-r, --refresh', '强制刷新工作区画像缓存', false)
     .option('-v, --verbose', '展示置信度校准明细', false)
@@ -88,6 +98,7 @@ async function main() {
             auditRepo: rt.auditRepo,
             jobRepo: rt.jobRepo,
             adapter: rt.adapter,
+            adapters: rt.adapters,
             verbose: opts.verbose,
           });
           return;
@@ -220,7 +231,6 @@ async function main() {
           }
 
           if (!offsets.has(job.id)) {
-            // 首次接入：指定目标则从头打印，否则跳过旧已完成任务，只实时流式打印当前运行/新进任务
             const shouldSkipOld =
               !cleanTarget && (job.status === 'completed' || job.status === 'failed');
             const initialSize =
@@ -286,6 +296,57 @@ async function main() {
     });
 
   wsCommand
+    .command('scan [parentDir]')
+    .description('扫描指定父目录下的 Git/代码项目并批量导入为工作区')
+    .option('-a, --all', '自动添加全部扫描到的项目（非交互模式）', false)
+    .action(async (parentDir: string | undefined, opts: { all: boolean }) => {
+      const targetDir = parentDir || process.cwd();
+      const candidates = discoverGitReposInDir(targetDir, 2);
+      if (candidates.length === 0) {
+        console.log(pc.yellow(`在 ${targetDir} 下未发现项目或 Git 仓库。`));
+        return;
+      }
+
+      let selectedPaths: string[];
+      if (opts.all || !process.stdin.isTTY || !process.stdout.isTTY) {
+        selectedPaths = candidates.map((c) => c.path);
+      } else {
+        const picked = await p.multiselect({
+          message: `在 ${targetDir} 发现 ${candidates.length} 个项目，请选择要添加的工作区：`,
+          required: false,
+          options: candidates.map((c) => ({
+            value: c.path,
+            label: c.name,
+            hint: c.techStack.length > 0 ? c.techStack.join(', ') : c.path,
+          })),
+        });
+        if (p.isCancel(picked) || !Array.isArray(picked)) {
+          console.log(pc.dim('已取消添加。'));
+          return;
+        }
+        selectedPaths = picked.map(String);
+      }
+
+      if (selectedPaths.length === 0) {
+        console.log(pc.dim('未选择任何工作区。'));
+        return;
+      }
+
+      const rt = createRuntime();
+      try {
+        const res = rt.dispatcher.addWorkspaces(selectedPaths);
+        for (const ws of res.added) {
+          console.log(pc.green(`+ 已添加工作区 ${pc.bold(ws.id)} (${ws.path})`));
+        }
+        for (const skippedPath of res.skipped) {
+          console.log(pc.dim(`= 已存在，已跳过: ${skippedPath}`));
+        }
+      } finally {
+        rt.db.close();
+      }
+    });
+
+  wsCommand
     .command('remove <target>')
     .alias('rm')
     .description('按 ID 或路径移除工作区')
@@ -306,7 +367,7 @@ async function main() {
 
   program
     .command('attach [sessionId]')
-    .description('一键切入原生 pi 交互界面（默认最近活跃会话）')
+    .description('一键切入原生 AI CLI 交互界面（默认最近活跃会话）')
     .action(async (sessionId?: string) => {
       const rt = createRuntime();
       try {
@@ -324,8 +385,13 @@ async function main() {
           process.exitCode = 1;
           return;
         }
-        console.log(pc.dim(`正在接管 pi 会话 #${target.id} (${ws.id})...`));
-        const code = await rt.adapter.attach(ws.path, target.externalSessionId);
+        const targetAdapter = rt.adapters.get(target.adapter);
+        console.log(
+          pc.dim(
+            `正在接管 ${targetAdapter.displayName ?? targetAdapter.name} 会话 #${target.id} (${ws.id})...`,
+          ),
+        );
+        const code = await targetAdapter.attach(ws.path, target.externalSessionId);
         process.exitCode = code;
       } finally {
         rt.db.close();
@@ -353,41 +419,55 @@ async function main() {
 
   program
     .command('init')
-    .description('初始化默认配置文件 (~/.router-agent/config.json)')
-    .action(() => {
-      const cfgPath = getConfigPath();
-      const cfg = loadConfig(cfgPath);
-      saveConfig(cfg, cfgPath);
-      console.log(pc.green(`已写入配置文件: ${cfgPath}`));
-      console.log(
-        cfg.workspaces.length > 0
-          ? pc.dim(`已配置工作区 (${cfg.workspaces.length}): ${cfg.workspaces.join(', ')}`)
-          : pc.dim('尚未配置工作区，请运行 `ra ws add <目录>` 添加（或在项目目录内运行 `ra ws add`）。'),
-      );
+    .description('交互式初始化向导（配置默认 Agent、路由模型与工作区）')
+    .option('-y, --yes', '跳过交互向导，直接按默认及环境自动探测生成配置', false)
+    .action(async (opts: { yes: boolean }) => {
+      await runInitWizard({ nonInteractive: opts.yes });
     });
 
   program
     .command('doctor')
-    .description('检查 pi CLI、工作区配置与 Router LLM 健康状态')
-    .action(async () => {
+    .description('检查本地 Agent CLI、工作区配置与 Router LLM 健康状态')
+    .option('-p, --probe', '向当前路由模型发送真实探测请求验证连通性', false)
+    .action(async (opts: { probe: boolean }) => {
+      const cfgPath = getConfigPath();
+      const cfg = loadConfig(cfgPath);
+      const detectedAgents = await detectInstalledAgents(cfg);
+      const resolution = describeRouterLlmResolution(cfg);
+
       const rt = createRuntime();
       try {
-        const piHealth = await rt.adapter.healthCheck();
         const workspaces = rt.dispatcher.refreshWorkspaces(true);
         const resetCount = rt.sessionRepo.resetStaleLocks();
 
         console.log(pc.bold('Router-Agent 环境自检:'));
-        console.log(`  配置文件: ${getConfigPath()}`);
+        console.log(`  配置文件: ${cfgPath}`);
+        console.log(`  密钥文件: ${getEnvFilePath()}`);
         console.log(`  状态库:   ${getDbPath()}`);
+        console.log(`  默认引擎: ${pc.cyan(cfg.agent.default)}`);
+        console.log('  可用 CLI:');
+        for (const item of detectedAgents) {
+          const mark = item.installed ? pc.green('OK') : pc.dim('未安装');
+          const tag = item.isDefault ? pc.cyan(' [默认]') : '';
+          console.log(`    - ${item.displayName} (${item.name}): ${mark}${tag} (${item.detail})`);
+        }
         console.log(
-          `  pi CLI:   ${piHealth.ok ? pc.green('OK') : pc.red('FAIL')} (${piHealth.detail})`,
+          `  路由模型: ${pc.cyan(rt.dispatcher.routerModelLabel)} ${pc.dim(`[来源: ${resolution.source}${resolution.baseUrl ? `, ${resolution.baseUrl}` : ''}]`)}`,
         );
-        console.log(`  路由模型: ${pc.cyan(rt.dispatcher.routerModelLabel)}`);
+        if (!resolution.ready && resolution.hint) {
+          console.log(pc.yellow(`    提示: ${resolution.hint}`));
+        }
+        if (opts.probe) {
+          const probe = await probeRouterLlm(createRouterLlmClient(cfg));
+          console.log(
+            `  连通探测: ${probe.ok ? pc.green('OK') : pc.red('FAIL')} (${probe.detail})`,
+          );
+        }
         console.log(
           `  工作区:   ${
             workspaces.length > 0
               ? pc.green(`${workspaces.length} 个`) + ` (${rt.config.workspaces.join(', ')})`
-              : pc.yellow('0 个（请运行 `ra ws add <目录>` 添加工作区）')
+              : pc.yellow('0 个（请运行 `ra ws add <目录>` 或 `ra ws scan` 添加工作区）')
           }`,
         );
         if (resetCount > 0) {
