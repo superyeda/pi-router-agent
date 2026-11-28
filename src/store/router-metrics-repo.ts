@@ -2,7 +2,7 @@ import type { SystemOneClient } from '../router/decision-client.js';
 import type { RouterLlmClient, RouterTokenUsage } from '../router/llm-client.js';
 import type { RouterDb } from './db.js';
 
-export type RouterCallKind = 'routing' | 'session_card';
+export type RouterCallKind = 'decision' | 'routing' | 'session_card';
 
 export interface RouterMetricsRow {
   kind: RouterCallKind;
@@ -85,7 +85,7 @@ export class RouterMetricsRepo {
           failed = false;
           return result;
         } finally {
-          this.recordCall('routing', client.label, failed, start, usage);
+          this.recordCall('decision', client.label, failed, start, usage);
         }
       },
     };

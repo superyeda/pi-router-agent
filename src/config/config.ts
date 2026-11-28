@@ -30,12 +30,26 @@ export const RoutingPolicySchema = z.object({
   staleSessionDays: z.number().positive().default(7),
 });
 
+export const DecisionFastPathConfigSchema = z.object({
+  maxAmbiguityProb: z.number().min(0).max(1).default(0.25),
+  minWorkspaceConfidence: z.number().min(0).max(1).default(0.82),
+  minWorkspaceMargin: z.number().min(0).max(1).default(0.75),
+  minReuseSessionConfidence: z.number().min(0).max(1).default(0.5),
+  minNewSessionConfidence: z.number().min(0).max(1).default(0.65),
+  minMultiSessionNewConfidence: z.number().min(0).max(1).default(0.9),
+  allowSemanticNewWithoutAnchor: z.boolean().default(true),
+  semanticNewMinWorkspaceConfidence: z.number().min(0).max(1).default(0.95),
+  semanticNewMinWorkspaceMargin: z.number().min(0).max(1).default(0.94),
+  semanticNewMinSessionConfidence: z.number().min(0).max(1).default(0.85),
+});
+
 export const DecisionPreRouterConfigSchema = z.object({
   enabled: z.boolean().default(true),
   model: z.string().min(1).default('decision-model-preview'),
   baseUrl: z.string().url().optional(),
   timeoutMs: z.number().int().positive().default(5_000),
   topKWorkspacesForFallback: z.number().int().positive().default(5),
+  fastPath: DecisionFastPathConfigSchema.default({}),
 });
 
 export const AppConfigSchema = z.object({

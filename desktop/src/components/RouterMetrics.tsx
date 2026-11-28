@@ -3,7 +3,8 @@ import type { RouterMetricsRow } from '../../shared/ipc-types.js';
 import { formatDuration } from '../lib/format.js';
 
 const GROUPS = [
-  { kind: 'routing', label: '路由决策' },
+  { kind: 'decision', label: '预路由 (L0.5)' },
+  { kind: 'routing', label: '语义路由 (L2)' },
   { kind: 'session_card', label: '会话摘要' },
 ] as const;
 
@@ -19,6 +20,7 @@ export function RouterMetrics({ rows }: { rows?: RouterMetricsRow[] | null }) {
   const reportedCalls = list.reduce((sum, r) => sum + r.reportedCalls, 0);
   const hasTokens = list.some((r) => r.totalTokens != null);
   const totalTokens = hasTokens ? list.reduce((sum, r) => sum + (r.totalTokens ?? 0), 0) : null;
+  const decisionRow = list.find((r) => r.kind === 'decision');
   const routingRow = list.find((r) => r.kind === 'routing');
 
   return (
@@ -54,9 +56,16 @@ export function RouterMetrics({ rows }: { rows?: RouterMetricsRow[] | null }) {
                   </span>
                 </span>
 
+                {decisionRow?.lastMs != null && (
+                  <span className="hidden rounded-md border border-emerald-400/20 bg-emerald-500/[0.06] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-emerald-200/90 xl:inline-flex">
+                    L0.5 {formatDuration(decisionRow.lastMs)}
+                    {decisionRow.lastTokens != null ? ` · ${formatTokens(decisionRow.lastTokens)} tok` : ''}
+                  </span>
+                )}
+
                 {routingRow?.lastMs != null && (
                   <span className="hidden rounded-md border border-white/[0.08] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-zinc-300 xl:inline-flex">
-                    最近路由 {formatDuration(routingRow.lastMs)}
+                    L2 {formatDuration(routingRow.lastMs)}
                     {routingRow.lastTokens != null ? ` · ${formatTokens(routingRow.lastTokens)} tok` : ''}
                   </span>
                 )}
@@ -71,7 +80,7 @@ export function RouterMetrics({ rows }: { rows?: RouterMetricsRow[] | null }) {
           </span>
         </summary>
 
-        <div className="mt-2 mb-1 grid grid-cols-1 gap-2 lg:grid-cols-2">
+        <div className="mt-2 mb-1 grid grid-cols-1 gap-2 lg:grid-cols-3">
           {GROUPS.map(({ kind, label }) => {
             const row = list.find((r) => r.kind === kind);
             return (

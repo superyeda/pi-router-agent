@@ -282,6 +282,124 @@ function buildCandidatesFromProbs(params: {
   return candidates;
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasUniqueAliasMention(
+  text: string,
+  resolvedWs: WorkspaceProfile,
+  candidateWorkspaces: WorkspaceProfile[],
+): boolean {
+  const lower = text.toLowerCase();
+  const matchedIds = candidateWorkspaces
+    .filter((ws) =>
+      [ws.id, ws.name, ...ws.aliases].some((target) => {
+        if (!target || target.length < 3) return false;
+        const re = new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(target.toLowerCase())}(?:$|[^a-z0-9_-])`);
+        return re.test(lower);
+      }),
+    )
+    .map((ws) => ws.id);
+
+  return matchedIds.length === 1 && matchedIds[0] === resolvedWs.id;
+}
+
+function shouldAllowFastPath(params: {
+  config: AppConfig;
+  needsClarification: boolean;
+  resolvedWs: WorkspaceProfile | null;
+  wsChoice: string;
+  wsConf: number;
+  wsMargin: number;
+  sessChoice: string;
+  sessConf: number;
+  ambProb: number;
+  resolvedSession: SessionCard | null;
+  signals: ExplicitParseResult;
+  uniqueMentionedWorkspaceId: string | null;
+  eligibleSessions: SessionCard[];
+  candidateWorkspaces: WorkspaceProfile[];
+}): boolean {
+  const {
+    config,
+    needsClarification,
+    resolvedWs,
+    wsChoice,
+    wsConf,
+    wsMargin,
+    sessChoice,
+    sessConf,
+    ambProb,
+    resolvedSession,
+    signals,
+    uniqueMentionedWorkspaceId,
+    eligibleSessions,
+    candidateWorkspaces,
+  } = params;
+  const fp = config.decisionPreRouter.fastPath;
+
+  if (
+    needsClarification ||
+    !resolvedWs ||
+    wsChoice === '__clarify__' ||
+    sessChoice === '__clarify__' ||
+    ambProb >= fp.maxAmbiguityProb
+  ) {
+    return false;
+  }
+
+  // 复用分支：工作区已形成高置信区分时，会话匹配门槛放宽至 minReuseSessionConfidence（实测 0.50 以上 0 失误）
+  if (resolvedSession) {
+    return (
+      wsConf >= fp.minWorkspaceConfidence &&
+      wsMargin >= fp.minWorkspaceMargin &&
+      sessConf >= fp.minReuseSessionConfidence
+    );
+  }
+
+  // 新建分支：保留指代词保护，避免把“刚才那个/补单测”等延续型表达误新开会话
+  if (signals.hasDeicticReference && !signals.forceNew) {
+    return false;
+  }
+
+  const wsEligibleSessions = eligibleSessions.filter((s) => s.workspaceId === resolvedWs.id);
+  const hasWorkspaceAnchor =
+    Boolean(signals.explicitWorkspace) ||
+    uniqueMentionedWorkspaceId === resolvedWs.id ||
+    signals.forceNew ||
+    hasUniqueAliasMention(signals.cleanedPrompt, resolvedWs, candidateWorkspaces);
+
+  if (hasWorkspaceAnchor) {
+    if (wsConf < fp.minWorkspaceConfidence || wsMargin < fp.minWorkspaceMargin) {
+      return false;
+    }
+    if (wsEligibleSessions.length === 0 || signals.forceNew) return true;
+    if (wsEligibleSessions.length === 1) {
+      return sessChoice === '__new__' && sessConf >= fp.minNewSessionConfidence;
+    }
+    return sessChoice === '__new__' && sessConf >= fp.minMultiSessionNewConfidence;
+  }
+
+  // 无项目名纯语义新建：采用更高分层门槛，既免去手打项目名心智负担，又拦住同构项目高分歧义
+  if (!fp.allowSemanticNewWithoutAnchor) return false;
+  if (
+    wsConf < fp.semanticNewMinWorkspaceConfidence ||
+    wsMargin < fp.semanticNewMinWorkspaceMargin
+  ) {
+    return false;
+  }
+
+  if (wsEligibleSessions.length === 0) return true;
+  if (wsEligibleSessions.length === 1) {
+    return sessChoice === '__new__' && sessConf >= fp.semanticNewMinSessionConfidence;
+  }
+  return (
+    sessChoice === '__new__' &&
+    sessConf >= Math.max(fp.semanticNewMinSessionConfidence, fp.minMultiSessionNewConfidence)
+  );
+}
+
 export async function evaluateWithDecisionModel(params: {
   config: AppConfig;
   client: SystemOneClient;
@@ -535,35 +653,25 @@ export async function evaluateWithDecisionModel(params: {
     source: 'decision',
   };
 
-  // 两级混合路由快通道护栏：仅在极高确定性、无同构/多会话竞争风险时直接放行，否则回退给 Layer 2 LLM 终审
-  let fastPathDecision: RoutingDecision | null = null;
-  if (
-    !needsClarification &&
-    resolvedWs &&
-    wsChoice !== '__clarify__' &&
-    sessChoice !== '__clarify__' &&
-    wsConf >= 0.9 &&
-    wsMargin >= 0.8 &&
-    ambProb < 0.2
-  ) {
-    if (resolvedSession && sessConf >= 0.7) {
-      fastPathDecision = rawDecision;
-    } else if (!resolvedSession) {
-      const wsEligibleSessions = eligibleSessions.filter((s) => s.workspaceId === resolvedWs.id);
-      const hasWorkspaceAnchor =
-        Boolean(signals.explicitWorkspace) ||
-        uniqueMentionedWorkspaceId === resolvedWs.id ||
-        signals.forceNew;
-      const sessionUnambiguous =
-        wsEligibleSessions.length === 0 ||
-        signals.forceNew ||
-        (wsEligibleSessions.length === 1 && sessChoice === '__new__' && sessConf >= 0.85);
-
-      if (hasWorkspaceAnchor && sessionUnambiguous) {
-        fastPathDecision = rawDecision;
-      }
-    }
-  }
+  // 两级混合路由分级快通道护栏：区分复用 / 有锚点新建 / 免写项目名语义新建，兼顾高命中与低误派
+  const fastPathDecision = shouldAllowFastPath({
+    config,
+    needsClarification,
+    resolvedWs,
+    wsChoice,
+    wsConf,
+    wsMargin,
+    sessChoice,
+    sessConf,
+    ambProb,
+    resolvedSession,
+    signals,
+    uniqueMentionedWorkspaceId,
+    eligibleSessions,
+    candidateWorkspaces,
+  })
+    ? rawDecision
+    : null;
 
   return {
     topWorkspaceIds,

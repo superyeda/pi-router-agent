@@ -493,4 +493,304 @@ describe('RouterEngine', () => {
     expect(recovered.source).toBe('llm');
     expect(recovered.workspaceId).toBe('deskdrop');
   });
+
+  it('uses Layer 0.5 fast-path for moderate-confidence session reuse and alias-anchored new tasks', async () => {
+    let llmCalled = false;
+    const engine = new RouterEngine(
+      config,
+      {
+        label: 'never',
+        async completeJson() {
+          llmCalled = true;
+          return {};
+        },
+      },
+      undefined,
+      {
+        label: 'systemone:decision-model-preview',
+        async decide(payload) {
+          const state = payload.state as { userPrompt: string };
+          if (state.userPrompt.includes('refresh')) {
+            return {
+              model: 'decision-model-preview',
+              answers: {
+                workspace: {
+                  type: 'choice',
+                  choice: 'api-fingerprint-console',
+                  confidence: 0.84,
+                  probabilities: { 'api-fingerprint-console': 0.84, deskdrop: 0.04 },
+                },
+                target_session: {
+                  type: 'choice',
+                  choice: 's01',
+                  confidence: 0.55,
+                  probabilities: { s01: 0.55, __new__: 0.4 },
+                },
+                is_ambiguous: { type: 'noul', noul: 0.1 },
+              },
+            };
+          }
+          return {
+            model: 'decision-model-preview',
+            answers: {
+              workspace: {
+                type: 'choice',
+                choice: 'api-fingerprint-console',
+                confidence: 0.86,
+                probabilities: { 'api-fingerprint-console': 0.86, deskdrop: 0.05 },
+              },
+              target_session: {
+                type: 'choice',
+                choice: '__new__',
+                confidence: 0.68,
+                probabilities: { __new__: 0.68, s01: 0.25 },
+              },
+              is_ambiguous: { type: 'noul', noul: 0.05 },
+            },
+          };
+        },
+      },
+    );
+
+    const reuseDecision = await engine.route({
+      prompt: '把 token refresh 失败重试补一下',
+      workspaces,
+      sessions,
+      now: NOW,
+    });
+    expect(reuseDecision.source).toBe('decision');
+    expect(reuseDecision.action).toBe('reuse');
+    expect(reuseDecision.sessionId).toBe('s01');
+
+    const aliasNewDecision = await engine.route({
+      prompt: '给 fingerprint 控制台加一个代理检测开关',
+      workspaces,
+      sessions,
+      now: NOW,
+    });
+    expect(aliasNewDecision.source).toBe('decision');
+    expect(aliasNewDecision.workspaceId).toBe('api-fingerprint-console');
+    expect(aliasNewDecision.action).toBe('new');
+    expect(llmCalled).toBe(false);
+  });
+
+  it('uses Layer 0.5 fast-path for anchor-free high-confidence semantic new tasks', async () => {
+    let llmCalled = false;
+    const engine = new RouterEngine(
+      config,
+      {
+        label: 'never',
+        async completeJson() {
+          llmCalled = true;
+          return {};
+        },
+      },
+      undefined,
+      {
+        label: 'systemone:decision-model-preview',
+        async decide() {
+          return {
+            model: 'decision-model-preview',
+            answers: {
+              workspace: {
+                type: 'choice',
+                choice: 'deskdrop',
+                confidence: 0.97,
+                probabilities: { deskdrop: 0.97, 'api-fingerprint-console': 0.01 },
+              },
+              target_session: {
+                type: 'choice',
+                choice: '__new__',
+                confidence: 0.9,
+                probabilities: { __new__: 0.9, s02: 0.08 },
+              },
+              is_ambiguous: { type: 'noul', noul: 0.05 },
+            },
+          };
+        },
+      },
+    );
+
+    const decision = await engine.route({
+      prompt: '给 WebRTC 传输层写一个 macOS 打包签名脚本',
+      workspaces,
+      sessions,
+      now: NOW,
+    });
+    expect(llmCalled).toBe(false);
+    expect(decision.source).toBe('decision');
+    expect(decision.workspaceId).toBe('deskdrop');
+    expect(decision.action).toBe('new');
+  });
+
+  it('falls back to LLM on borderline anchor-free new tasks or deictic references', async () => {
+    let llmCalls = 0;
+    const engine = new RouterEngine(
+      config,
+      {
+        label: 'fallback-llm',
+        async completeJson() {
+          llmCalls += 1;
+          return {
+            workspaceId: null,
+            action: 'clarify',
+            sessionId: null,
+            matchStrength: 'weak',
+            ambiguity: 'high',
+            evidence: [],
+            reason: '需要用户澄清',
+            suggestedTitle: null,
+            runnerUp: null,
+          };
+        },
+      },
+      undefined,
+      {
+        label: 'systemone:decision-model-preview',
+        async decide() {
+          return {
+            model: 'decision-model-preview',
+            answers: {
+              workspace: {
+                type: 'choice',
+                choice: 'deskdrop',
+                confidence: 0.94,
+                probabilities: { deskdrop: 0.94, 'api-fingerprint-console': 0.03 },
+              },
+              target_session: {
+                type: 'choice',
+                choice: '__new__',
+                confidence: 0.92,
+                probabilities: { __new__: 0.92, s02: 0.05 },
+              },
+              is_ambiguous: { type: 'noul', noul: 0.06 },
+            },
+          };
+        },
+      },
+    );
+
+    // 1) 未达到无锚点阈值 0.95/0.94（例如类似 sim-15 的 0.94/0.91）应回退给 LLM
+    const borderline = await engine.route({
+      prompt: '优化一下页面 Vite 打包体积',
+      workspaces,
+      sessions,
+      now: NOW,
+    });
+    expect(borderline.source).toBe('llm');
+
+    // 2) 含指代词（“再改一下”）即使语义高分也应回退给 LLM，防止误新建
+    const deictic = await engine.route({
+      prompt: '再改一下刚才的页面样式',
+      workspaces,
+      sessions,
+      now: NOW,
+    });
+    expect(deictic.source).toBe('llm');
+    expect(llmCalls).toBe(2);
+  });
+
+  it('enforces multi-session confidence tier and respects config.decisionPreRouter.fastPath overrides', async () => {
+    const multiSessions: SessionCard[] = [
+      ...sessions,
+      {
+        id: 's03',
+        seq: 3,
+        externalSessionId: 'ext-3',
+        adapter: 'pi',
+        workspaceId: 'api-fingerprint-console',
+        title: '指纹导入导出',
+        summary: '处理 CSV 导入校验',
+        touchedModules: ['src/import.ts'],
+        status: 'active',
+        runState: 'idle',
+        turnCount: 2,
+        createdAt: '2026-11-27T08:00:00.000Z',
+        lastActiveAt: '2026-11-27T09:40:00.000Z',
+      },
+    ];
+
+    let llmCalls = 0;
+    let mockSessConf = 0.81;
+    const mockDecision = {
+      label: 'systemone:decision-model-preview',
+      async decide() {
+        return {
+          model: 'decision-model-preview',
+          answers: {
+            workspace: {
+              type: 'choice' as const,
+              choice: 'api-fingerprint-console',
+              confidence: 0.99,
+              probabilities: { 'api-fingerprint-console': 0.99, deskdrop: 0.01 },
+            },
+            target_session: {
+              type: 'choice' as const,
+              choice: '__new__',
+              confidence: mockSessConf,
+              probabilities: { __new__: mockSessConf, s01: 0.1 },
+            },
+            is_ambiguous: { type: 'noul' as const, noul: 0.02 },
+          },
+        };
+      },
+    };
+    const fallbackLlm: RouterLlmClient = {
+      label: 'fallback',
+      async completeJson() {
+        llmCalls += 1;
+        return {
+          workspaceId: null,
+          action: 'clarify',
+          sessionId: null,
+          matchStrength: 'weak',
+          ambiguity: 'high',
+          evidence: [],
+          reason: '多会话待确认',
+          suggestedTitle: null,
+          runnerUp: null,
+        };
+      },
+    };
+
+    const defaultEngine = new RouterEngine(config, fallbackLlm, undefined, mockDecision);
+
+    // 多活跃会话且 sessConf=0.81 (<0.90)：拦回 LLM 防歧义误派
+    const blockedMulti = await defaultEngine.route({
+      prompt: 'api-fingerprint-console 的超时改成 10 秒吧',
+      workspaces,
+      sessions: multiSessions,
+      now: NOW,
+    });
+    expect(blockedMulti.source).toBe('llm');
+    expect(llmCalls).toBe(1);
+
+    // 多活跃会话且 sessConf=0.95 (>=0.90)：直派 Layer 0.5
+    mockSessConf = 0.95;
+    const passedMulti = await defaultEngine.route({
+      prompt: 'api-fingerprint-console 新加一个代理池健康巡检页面',
+      workspaces,
+      sessions: multiSessions,
+      now: NOW,
+    });
+    expect(passedMulti.source).toBe('decision');
+    expect(passedMulti.action).toBe('new');
+    expect(llmCalls).toBe(1);
+
+    // 通过配置关闭 allowSemanticNewWithoutAnchor 后，无锚点语义请求应回退至 LLM
+    const strictCfg = AppConfigSchema.parse({
+      decisionPreRouter: {
+        fastPath: { allowSemanticNewWithoutAnchor: false },
+      },
+    });
+    const strictEngine = new RouterEngine(strictCfg, fallbackLlm, undefined, mockDecision);
+    const blockedNoAnchor = await strictEngine.route({
+      prompt: '给指纹管理加一个新导出格式',
+      workspaces,
+      sessions: [],
+      now: NOW,
+    });
+    expect(blockedNoAnchor.source).toBe('llm');
+    expect(llmCalls).toBe(2);
+  });
 });

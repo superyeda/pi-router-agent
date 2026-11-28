@@ -115,4 +115,9 @@ function ensureRouterMetricsColumns(db: RouterDb): void {
   if (!columns.has('created_at')) {
     db.exec("ALTER TABLE router_model_calls ADD COLUMN created_at TEXT NOT NULL DEFAULT ''");
   }
+  db.exec(`
+    UPDATE router_model_calls
+    SET kind = 'decision'
+    WHERE kind = 'routing' AND model LIKE 'systemone:%';
+  `);
 }

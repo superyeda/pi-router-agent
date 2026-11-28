@@ -209,27 +209,83 @@ describe('Router model metrics', () => {
     const db = openDatabase(path.join(tempDir(), 'decision-metrics.db'));
     try {
       const repo = new RouterMetricsRepo(db);
-      const tracked = repo.trackDecision({
+      const trackedDecision = repo.trackDecision({
         label: 'systemone:decision-model-preview',
         async decide(_payload, reportUsage) {
           reportUsage?.({ inputTokens: 120, outputTokens: 0, totalTokens: 120 });
           return { model: 'decision-model-preview', answers: {} };
         },
       });
-      await tracked.decide({ model: 'decision-model-preview', state: {}, questions: {} });
+      const trackedRouting = repo.track(
+        {
+          label: 'openai:deepseek-v4.1-flash-1017',
+          async completeJson(_sys, _user, reportUsage) {
+            reportUsage?.({ inputTokens: 200, outputTokens: 30, totalTokens: 230 });
+            return { ok: true };
+          },
+        },
+        'routing',
+      );
+      await trackedDecision.decide({ model: 'decision-model-preview', state: {}, questions: {} });
+      await trackedRouting.completeJson('sys', 'usr');
       expect(repo.summarize()).toMatchObject([
         {
-          kind: 'routing',
+          kind: 'decision',
           calls: 1,
           failedCalls: 0,
           inputTokens: 120,
           outputTokens: 0,
           totalTokens: 120,
+          lastTokens: 120,
           lastModel: 'systemone:decision-model-preview',
+        },
+        {
+          kind: 'routing',
+          calls: 1,
+          failedCalls: 0,
+          inputTokens: 200,
+          outputTokens: 30,
+          totalTokens: 230,
+          lastTokens: 230,
+          lastModel: 'openai:deepseek-v4.1-flash-1017',
         },
       ]);
     } finally {
       db.close();
+    }
+  });
+
+  it('migrates historical systemone calls stored under routing to decision', () => {
+    const dbPath = path.join(tempDir(), 'systemone-migration.db');
+    const initial = openDatabase(dbPath);
+    initial.exec(`
+      INSERT INTO router_model_calls (kind, model, failed, duration_ms, input_tokens, output_tokens, total_tokens, created_at)
+      VALUES
+        ('routing', 'systemone:decision-model-preview', 0, 280, 500, 0, 500, '2026-11-28T03:00:00.000Z'),
+        ('routing', 'pi-cli:aliyun/qwen3.8-flash', 0, 4200, 1000, 300, 1300, '2026-11-28T03:00:05.000Z');
+    `);
+    initial.close();
+
+    const reopened = openDatabase(dbPath);
+    try {
+      expect(new RouterMetricsRepo(reopened).summarize()).toMatchObject([
+        {
+          kind: 'decision',
+          calls: 1,
+          totalTokens: 500,
+          totalMs: 280,
+          lastModel: 'systemone:decision-model-preview',
+        },
+        {
+          kind: 'routing',
+          calls: 1,
+          totalTokens: 1300,
+          totalMs: 4200,
+          lastModel: 'pi-cli:aliyun/qwen3.8-flash',
+        },
+      ]);
+    } finally {
+      reopened.close();
     }
   });
 });

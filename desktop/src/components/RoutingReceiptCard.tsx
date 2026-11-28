@@ -4,6 +4,27 @@ import { useState } from 'react';
 import type { JobRoutingMeta, RoutingDecision } from '../../shared/ipc-types.js';
 import { formatDuration, getActionLabel, getConfidenceTone } from '../lib/format.js';
 
+const SOURCE_BADGES: Record<
+  RoutingDecision['source'],
+  { label: string; className: string; icon: 'zap' | 'sparkles' }
+> = {
+  explicit: {
+    label: 'Layer 0 短路',
+    className: 'border-indigo-400/30 bg-indigo-500/15 text-indigo-200',
+    icon: 'zap',
+  },
+  decision: {
+    label: 'Layer 0.5 快通道',
+    className: 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200',
+    icon: 'zap',
+  },
+  llm: {
+    label: 'Layer 2 语义',
+    className: 'border-cyan-400/25 bg-cyan-500/10 text-cyan-200',
+    icon: 'sparkles',
+  },
+};
+
 interface RoutingReceiptCardProps {
   decision: RoutingDecision;
   workspaceId: string;
@@ -25,7 +46,7 @@ export function RoutingReceiptCard({
   const pct = Math.round(decision.confidence * 100);
   const confTone = getConfidenceTone(decision.confidence);
   const actionTone = getActionLabel(decision.action);
-  const isExplicit = decision.source === 'explicit';
+  const sourceBadge = SOURCE_BADGES[decision.source] ?? SOURCE_BADGES.llm;
 
   return (
     <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] transition-colors hover:border-white/[0.13]">
@@ -36,14 +57,14 @@ export function RoutingReceiptCard({
       >
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
           <span
-            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-medium ${
-              isExplicit
-                ? 'border-indigo-400/30 bg-indigo-500/15 text-indigo-200'
-                : 'border-cyan-400/25 bg-cyan-500/10 text-cyan-200'
-            }`}
+            className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-medium ${sourceBadge.className}`}
           >
-            {isExplicit ? <Zap className="h-2.5 w-2.5" /> : <Sparkles className="h-2.5 w-2.5" />}
-            {isExplicit ? 'Layer 0 短路' : 'Layer 2 语义'}
+            {sourceBadge.icon === 'zap' ? (
+              <Zap className="h-2.5 w-2.5" />
+            ) : (
+              <Sparkles className="h-2.5 w-2.5" />
+            )}
+            {sourceBadge.label}
           </span>
 
           <span className="font-mono font-semibold text-zinc-100">@{workspaceId}</span>

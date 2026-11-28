@@ -57,7 +57,7 @@ export type { RoutingCandidate, RoutingDecision } from './router/types.js';
 export { AuditRepo, type RoutingLogRecord } from './store/audit-repo.js';
 export { openDatabase, type RouterDb } from './store/db.js';
 export { JobRepo, type JobRecord, type JobStatus } from './store/job-repo.js';
-export { RouterMetricsRepo, type RouterMetricsRow } from './store/router-metrics-repo.js';
+export { type RouterCallKind, RouterMetricsRepo, type RouterMetricsRow } from './store/router-metrics-repo.js';
 export {
   SessionRepo,
   type SessionCard,

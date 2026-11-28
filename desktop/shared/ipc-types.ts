@@ -6,6 +6,7 @@ import type {
   RoutingLogRecord,
   SessionCard,
   WorkspaceProfile,
+  RouterCallKind,
   RouterMetricsRow,
 } from 'pi-router-agent/core';
 
@@ -17,6 +18,7 @@ export type {
   RoutingLogRecord,
   SessionCard,
   WorkspaceProfile,
+  RouterCallKind,
   RouterMetricsRow,
 };
 
