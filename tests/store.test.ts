@@ -24,15 +24,46 @@ describe('config & store layer', () => {
     const cfgPath = path.join(tmp, 'config.json');
 
     const defaults = loadConfig(cfgPath);
+    expect(defaults.workspaces).toEqual([]);
+    expect(defaults.routerLlm.thinking).toBe('off');
+    expect(defaults.decisionPreRouter.enabled).toBe(true);
+    expect(defaults.decisionPreRouter.model).toBe('decision-model-preview');
     expect(defaults.routing.autoExecuteThreshold).toBe(0.8);
     expect(defaults.routing.carryOverTurnLimit).toBe(12);
     expect(defaults.pi.binary).toBe('pi');
 
-    defaults.workspaceRoots = ['/tmp/demo-root'];
+    const prevFlag = process.env.ROUTER_DECISION_PRE_ROUTER;
+    try {
+      process.env.ROUTER_DECISION_PRE_ROUTER = 'false';
+      expect(loadConfig(cfgPath).decisionPreRouter.enabled).toBe(false);
+    } finally {
+      if (prevFlag === undefined) delete process.env.ROUTER_DECISION_PRE_ROUTER;
+      else process.env.ROUTER_DECISION_PRE_ROUTER = prevFlag;
+    }
+
+    defaults.workspaces = ['/tmp/demo-a', '/tmp/demo-a', '/tmp/demo-b'];
     saveConfig(defaults, cfgPath);
 
     const reloaded = loadConfig(cfgPath);
-    expect(reloaded.workspaceRoots).toEqual(['/tmp/demo-root']);
+    expect(reloaded.workspaces).toEqual(['/tmp/demo-a', '/tmp/demo-b']);
+  });
+
+  it('migrates legacy extraWorkspaces and ignores legacy workspaceRoots without error', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-legacy-cfg-'));
+    tmpDirs.push(tmp);
+    const cfgPath = path.join(tmp, 'config.json');
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        workspaceRoots: ['/tmp/ignored-root'],
+        ignoreDirs: ['dist'],
+        extraWorkspaces: ['/tmp/manual-proj'],
+      }),
+      'utf-8',
+    );
+
+    const loaded = loadConfig(cfgPath);
+    expect(loaded.workspaces).toEqual(['/tmp/manual-proj']);
   });
 
   it('throws explicit error on invalid JSON config', () => {

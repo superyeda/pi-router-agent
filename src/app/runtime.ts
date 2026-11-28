@@ -1,5 +1,5 @@
 import { PiAdapter } from '../adapters/pi-adapter.js';
-import { type AppConfig, loadConfig } from '../config/config.js';
+import { type AppConfig, getConfigPath, loadConfig } from '../config/config.js';
 import { createRouterLlmClient, type RouterLlmClient } from '../router/llm-client.js';
 import { AuditRepo } from '../store/audit-repo.js';
 import { openDatabase, type RouterDb } from '../store/db.js';
@@ -11,6 +11,7 @@ import { RouterDispatcher } from './dispatcher.js';
 
 export interface RouterRuntime {
   config: AppConfig;
+  configPath: string;
   db: RouterDb;
   workspaceRepo: WorkspaceRepo;
   sessionRepo: SessionRepo;
@@ -29,7 +30,8 @@ export interface CreateRuntimeOptions {
 }
 
 export function createRuntime(options?: CreateRuntimeOptions): RouterRuntime {
-  const config = loadConfig(options?.configPath);
+  const configPath = options?.configPath ?? getConfigPath();
+  const config = loadConfig(configPath);
   const db = openDatabase(options?.dbPath);
   const workspaceRepo = new WorkspaceRepo(db);
   const sessionRepo = new SessionRepo(db);
@@ -46,10 +48,12 @@ export function createRuntime(options?: CreateRuntimeOptions): RouterRuntime {
     llmClient,
     adapter,
     routerMetricsRepo,
+    configPath,
   );
 
   return {
     config,
+    configPath,
     db,
     workspaceRepo,
     sessionRepo,

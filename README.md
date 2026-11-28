@@ -78,17 +78,25 @@ pnpm build
 ln -sf "$(pwd)/dist/index.js" ~/.local/bin/ra
 ```
 
-### 2. 初始化你的工作区目录
+### 2. 添加你的工作区目录
+
+不会自动扫描磁盘根目录，所有工作区均由你主动选择添加（添加后仍会自动提取技术栈、README 与 Git 画像）：
 
 ```bash
-ra init
+# 命令行添加工作区（支持多个路径；不传路径则添加当前工作目录）
+ra ws add ~/Projects/my-api ~/Projects/my-web
+
+# 或直接打开桌面端，点击左侧「+」或「工作区画像 → 添加工作区」选择文件夹
 ```
 
-编辑生成的 `~/.router-agent/config.json`，把 `workspaceRoots` 改成你存放代码仓库的目录（默认扫描 `~/Desktop/ai-tools`）：
+如需手动编辑 `~/.router-agent/config.json`，结构如下（也可先运行 `ra init` 初始化默认配置）：
 
 ```json
 {
-  "workspaceRoots": ["~/Projects", "~/Work"],
+  "workspaces": [
+    "/Users/you/Projects/my-api",
+    "/Users/you/Projects/my-web"
+  ],
   "routerLlm": {
     "provider": "auto"
   }
@@ -151,7 +159,7 @@ ra "#s01 顺便补个单元测试"
 | --- | --- |
 | `ra` | 启动输入/输出分离的并发 REPL（内置 `/jobs` `/show` `/stream` `/ls` `/fix` `/attach`） |
 | `ra watch [j01\|s01]` | 独立实时输出监视器，适合双分屏追踪后台任务日志 |
-| `ra workspaces` (`ra ws`) | 查看自动扫描到的工作区画像（加 `-r` 强制刷新） |
+| `ra workspaces` (`ra ws`) | 查看已选工作区画像（加 `-r` 强制刷新；支持 `ra ws add [目录...]` 与 `ra ws rm <id\|路径>`） |
 | `ra ls` | 查看活跃 Session 状态卡（加 `-a` 含已归档） |
 | `ra jobs` | 查看后台派发任务列表与状态 |
 | `ra show [j01\|s01]` | 查看指定任务或会话的完整输出日志 |
@@ -164,18 +172,25 @@ ra "#s01 顺便补个单元测试"
 
 ## 路由模型配置
 
-Router 自身推理引擎默认按以下优先级自动检测环境变量（**不硬编码密钥**）：
+默认已启用测评验证的最优路由策略：
+- **默认关闭思考链**（`routerLlm.thinking: "off"`）以消除慢速推理延迟；
+- **默认开启 Layer 0.5 混合预路由**（`decisionPreRouter.enabled: true`，`decision-model-preview` + 双重快通道护栏，异常时自动静默降级）；
+- **阿里云百炼端点默认直连 `deepseek-v4.1-flash-1017`**（在百炼 `aliyuncs.com` 或 `DASHSCOPE_API_KEY` 环境下生效，亦可自动读取本机 `~/.pi/agent/` 的 `aliyun` 凭据，**绝不硬编码密钥**）。
 
-1. `ROUTER_LLM_API_KEY` + `ROUTER_LLM_BASE_URL`（任意 OpenAI-compatible 接口）
+Router 自身推理引擎默认按以下优先级自动检测环境变量：
+
+1. `ROUTER_LLM_API_KEY` / `DASHSCOPE_API_KEY` + `ROUTER_LLM_BASE_URL`（任意 OpenAI-compatible 接口）
 2. `GEMINI_API_KEY`
 3. `OPENAI_API_KEY`
 4. `ANTHROPIC_API_KEY`
-5. 若以上均未配置，自动兜底调用本机无状态 `pi --mode json --no-session --no-tools`（也可在 `~/.router-agent/config.json` 中通过 `routerLlm.provider` 与 `routerLlm.model` 显式指定）。
+5. 本机 `~/.pi/agent/` 中的 `aliyun` 凭据（直连 HTTP）
+6. 若以上均未配置，自动兜底调用本机无状态 `pi --mode json --no-session --no-tools`（也可在 `~/.router-agent/config.json` 中通过 `routerLlm.provider` 与 `routerLlm.model` 显式指定）。
 
 其他常用环境变量：
 - `ROUTER_AGENT_HOME`：自定义配置与状态库目录（默认 `~/.router-agent`）
-- `ROUTER_WORKSPACE_ROOTS`：以 `:` 分隔临时覆盖扫描目录
-- `ROUTER_LLM_PROVIDER` / `ROUTER_LLM_MODEL` / `ROUTER_LLM_BASE_URL`：临时覆盖路由模型设置
+- `ROUTER_WORKSPACES`：以 `:` 分隔临时覆盖已配置的工作区路径列表
+- `ROUTER_LLM_PROVIDER` / `ROUTER_LLM_MODEL` / `ROUTER_LLM_THINKING` / `ROUTER_LLM_BASE_URL`：临时覆盖路由模型设置
+- `ROUTER_DECISION_PRE_ROUTER`：设为 `false` 可临时关闭 Layer 0.5 决策预路由
 
 ---
 

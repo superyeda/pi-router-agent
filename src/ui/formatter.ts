@@ -66,7 +66,7 @@ export function formatSessionTable(sessions: SessionCard[]): string {
 
 export function formatWorkspaceTable(workspaces: WorkspaceProfile[]): string {
   if (workspaces.length === 0) {
-    return pc.dim('未发现任何工作区。');
+    return pc.dim('尚未添加任何工作区。请运行 ra ws add <目录>（或在项目目录中运行 ra ws add .）添加。');
   }
 
   const lines: string[] = [];

@@ -516,6 +516,58 @@ export function useRouterStore() {
     pushToast('info', `工作区画像已刷新（共 ${list.length} 个）`);
   }, [pushToast]);
 
+  const pickWorkspaces = useCallback(async () => {
+    try {
+      const res = await window.routerDesktop.pickWorkspaces();
+      if (res.cancelled) return res;
+      if (res.added.length > 0 && res.skipped.length > 0) {
+        pushToast(
+          'success',
+          `已添加 ${res.added.length} 个工作区，跳过 ${res.skipped.length} 个已存在目录`,
+        );
+      } else if (res.added.length > 0) {
+        pushToast(
+          'success',
+          `已添加工作区：${res.added.map((w) => w.id).join('、')}`,
+        );
+      } else if (res.skipped.length > 0) {
+        pushToast('info', '所选目录均已在工作区列表中');
+      }
+      return res;
+    } catch (err) {
+      pushToast('error', `添加工作区失败：${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+  }, [pushToast]);
+
+  const removeWorkspace = useCallback(
+    async (workspaceId: string) => {
+      try {
+        const res = await window.routerDesktop.removeWorkspace(workspaceId);
+        if (!res.ok) {
+          pushToast('error', `未找到工作区：${workspaceId}`);
+          return res;
+        }
+        setSelectedWorkspaceId((cur) => (cur === workspaceId ? null : cur));
+        setSelectedSessionId((curSessionId) => {
+          if (!curSessionId) return null;
+          const targetSession = state.sessions.find((s) => s.id === curSessionId);
+          if (targetSession?.workspaceId === workspaceId) {
+            setActiveView((view) => (view === 'session' ? 'feed' : view));
+            return null;
+          }
+          return curSessionId;
+        });
+        pushToast('info', `已移除工作区：${res.removedId ?? workspaceId}`);
+        return res;
+      } catch (err) {
+        pushToast('error', `移除工作区失败：${err instanceof Error ? err.message : String(err)}`);
+        return null;
+      }
+    },
+    [pushToast, state.sessions],
+  );
+
   const archiveSession = useCallback(
     async (sessionId: string) => {
       await window.routerDesktop.archiveSession(sessionId);
@@ -558,6 +610,8 @@ export function useRouterStore() {
     resolveClarification,
     fixTarget,
     refreshWorkspaces,
+    pickWorkspaces,
+    removeWorkspace,
     archiveSession,
     attachSession,
     loadSessionDetail,

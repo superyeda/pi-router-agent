@@ -166,7 +166,9 @@ export async function startRepl(deps: ReplDeps): Promise<void> {
             '  /show [j01|s01]   查看完整回复日志（默认最近一条）',
             '  /stream [s01|all|off]  在上方输出区实时展开流式正文',
             '  /ls               查看活跃 Session 状态卡',
-            '  /ws               刷新并查看工作区列表',
+            '  /ws               刷新并查看已添加的工作区',
+            '  /ws add [目录...] 添加工作区目录（默认当前目录）',
+            '  /ws rm <id|路径>  移除指定工作区',
             '  /fix              纠偏并重派上一条需求',
             '  /attach [s01]     切入原生 pi 交互 TUI',
             '  /clear            清空上方输出区',
@@ -192,9 +194,48 @@ export async function startRepl(deps: ReplDeps): Promise<void> {
         return;
       }
 
-      if (line === '/ws') {
-        const list = deps.dispatcher.refreshWorkspaces(true);
-        terminal.writeOutput(formatWorkspaceTable(list));
+      if (line === '/ws' || line.startsWith('/ws ')) {
+        const tokens = line.split(/\s+/).slice(1);
+        const sub = tokens[0];
+        if (!sub) {
+          const list = deps.dispatcher.refreshWorkspaces(true);
+          terminal.writeOutput(formatWorkspaceTable(list));
+          return;
+        }
+        if (sub === 'add') {
+          const targets = tokens.slice(1).length > 0 ? tokens.slice(1) : ['.'];
+          try {
+            const res = deps.dispatcher.addWorkspaces(targets);
+            const lines: string[] = [];
+            for (const ws of res.added) {
+              lines.push(pc.green(`+ 已添加工作区 ${ws.id} (${ws.path})`));
+            }
+            for (const skippedPath of res.skipped) {
+              lines.push(pc.dim(`= 已存在，已跳过: ${skippedPath}`));
+            }
+            terminal.writeOutput(lines.join('\n') || pc.dim('未添加任何工作区。'));
+          } catch (err) {
+            terminal.writeOutput(
+              pc.red(`添加工作区失败: ${err instanceof Error ? err.message : String(err)}`),
+            );
+          }
+          return;
+        }
+        if (sub === 'rm' || sub === 'remove') {
+          const target = tokens.slice(1).join(' ').trim();
+          if (!target) {
+            terminal.writeOutput(pc.yellow('用法: /ws rm <工作区id或路径>'));
+            return;
+          }
+          const res = deps.dispatcher.removeWorkspace(target);
+          terminal.writeOutput(
+            res.removed
+              ? pc.green(`- 已移除工作区 ${res.removed.id} (${res.removed.path})`)
+              : pc.yellow(`未找到工作区: ${target}`),
+          );
+          return;
+        }
+        terminal.writeOutput(pc.yellow('用法: /ws | /ws add [目录...] | /ws rm <id|路径>'));
         return;
       }
 
@@ -339,7 +380,9 @@ export async function startRepl(deps: ReplDeps): Promise<void> {
       [
         pc.bold(pc.cyan('Router-Agent 并发统一入口 (pi) — 输入/输出已分离')),
         pc.dim(
-          `上方为独立输出区，底部输入栏可随时连续发送需求（已发现 ${workspaces.length} 个工作区）。输入 /help 查看命令。`,
+          workspaces.length > 0
+            ? `上方为独立输出区，底部输入栏可随时连续发送需求（已配置 ${workspaces.length} 个工作区）。输入 /help 查看命令。`
+            : '上方为独立输出区，尚未添加工作区，请先输入 /ws add <目录>（或 /ws add .）添加本地项目。输入 /help 查看命令。',
         ),
       ].join('\n'),
     );

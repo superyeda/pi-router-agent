@@ -97,6 +97,16 @@ function updateTrayDisplay(): void {
         click: () => openMainWindow(),
       },
       {
+        label: '添加工作区…',
+        click: () => {
+          void pickWorkspaceDirs().then((dirs) => {
+            if (dirs && dirs.length > 0) {
+              service?.addWorkspaces(dirs);
+            }
+          });
+        },
+      },
+      {
         label: '刷新工作区画像',
         click: () => {
           service?.refreshWorkspaces();
@@ -282,6 +292,22 @@ function resizeQuickWindow(height: number): void {
   quickWindow.setSize(width, height, true);
 }
 
+async function pickWorkspaceDirs(): Promise<string[] | null> {
+  const options: Electron.OpenDialogOptions = {
+    title: '选择工作区目录',
+    buttonLabel: '添加工作区',
+    properties: ['openDirectory', 'multiSelections'],
+  };
+  const result =
+    mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options);
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+  return result.filePaths;
+}
+
 function setupTray(): void {
   tray = new Tray(createTrayIcon());
   updateTrayDisplay();
@@ -353,6 +379,7 @@ if (gotSingleInstanceLock) {
       openMainWindow,
       hideQuickWindow,
       resizeQuickWindow,
+      pickWorkspaceDirs,
     });
 
     mainWindow = createMainWindow();

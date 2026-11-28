@@ -1,5 +1,14 @@
-import { FolderGit2, GitBranch, GitCommitHorizontal, Plus, RefreshCw } from 'lucide-react';
+import {
+  FolderGit2,
+  FolderPlus,
+  GitBranch,
+  GitCommitHorizontal,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import { motion } from 'motion/react';
+import { useState } from 'react';
 import type { SessionCard, WorkspaceProfile } from '../../shared/ipc-types.js';
 import { formatRelativeTime } from '../lib/format.js';
 
@@ -7,6 +16,8 @@ interface WorkspaceGridProps {
   workspaces: WorkspaceProfile[];
   sessions: SessionCard[];
   onRefresh: () => void;
+  onAddWorkspaces: () => void;
+  onRemoveWorkspace: (workspaceId: string) => void;
   onQuickPromptWorkspace: (workspaceId: string) => void;
   onSelectWorkspaceFilter: (workspaceId: string) => void;
 }
@@ -15,39 +26,67 @@ export function WorkspaceGrid({
   workspaces,
   sessions,
   onRefresh,
+  onAddWorkspaces,
+  onRemoveWorkspace,
   onQuickPromptWorkspace,
   onSelectWorkspaceFilter,
 }: WorkspaceGridProps) {
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+
   return (
     <div className="ra-scroll flex-1 overflow-y-auto px-5 py-5">
       <div className="mx-auto max-w-5xl">
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-4 flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-zinc-100">自动发现的工作区画像</h2>
+            <h2 className="text-sm font-semibold text-zinc-100">已选择的工作区</h2>
             <p className="mt-0.5 text-xs text-zinc-400">
-              Router Layer 1 会基于这些项目元信息、技术栈与近期 Git 活跃记录进行精准语义匹配。
+              基于你手动选择的本地目录，自动提取项目元信息、技术栈与近期 Git 记录供 Router 语义匹配。
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onRefresh}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs text-zinc-200 transition-colors hover:bg-white/[0.09]"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            重新扫描
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={onAddWorkspaces}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-500/20 px-3 py-1.5 text-xs font-medium text-indigo-100 transition-colors hover:bg-indigo-500/30"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              添加工作区
+            </button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs text-zinc-200 transition-colors hover:bg-white/[0.09]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              刷新画像
+            </button>
+          </div>
         </div>
 
         {workspaces.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/[0.1] py-14 text-center text-xs text-zinc-500">
-            未扫描到任何工作区，请打开右上角「自检」确认 workspaceRoots 配置。
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.12] px-6 py-14 text-center">
+            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl border border-indigo-400/25 bg-indigo-500/12">
+              <FolderPlus className="h-5 w-5 text-indigo-300" />
+            </div>
+            <p className="text-sm font-medium text-zinc-200">尚未添加任何工作区</p>
+            <p className="mt-1 max-w-md text-xs leading-relaxed text-zinc-400">
+              选择一个或多个本地代码目录后，Router-Agent 会自动提取技术栈、README 摘要与近期 Git 变更用于智能路由。
+            </p>
+            <button
+              type="button"
+              onClick={onAddWorkspaces}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/40 bg-indigo-500/25 px-4 py-2 text-xs font-medium text-indigo-100 transition-colors hover:bg-indigo-500/35"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              选择工作区目录
+            </button>
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
             {workspaces.map((ws, idx) => {
-              const activeCount = sessions.filter(
-                (s) => s.workspaceId === ws.id && s.status !== 'archived',
-              ).length;
+              const relatedSessions = sessions.filter((s) => s.workspaceId === ws.id);
+              const activeCount = relatedSessions.filter((s) => s.status !== 'archived').length;
+              const isConfirming = confirmRemoveId === ws.id;
 
               return (
                 <motion.div
@@ -73,13 +112,52 @@ export function WorkspaceGrid({
                         </div>
                       </div>
 
-                      {ws.gitBranch && (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-fuchsia-400/25 bg-fuchsia-500/12 px-2 py-0.5 font-mono text-[10.5px] text-fuchsia-200">
-                          <GitBranch className="h-3 w-3" />
-                          {ws.gitBranch}
-                        </span>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {ws.gitBranch && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/25 bg-fuchsia-500/12 px-2 py-0.5 font-mono text-[10.5px] text-fuchsia-200">
+                            <GitBranch className="h-3 w-3" />
+                            {ws.gitBranch}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          aria-label={`移除工作区 ${ws.id}`}
+                          onClick={() => setConfirmRemoveId(isConfirming ? null : ws.id)}
+                          className="inline-flex min-h-6 min-w-6 items-center justify-center rounded-lg border border-white/[0.06] bg-white/[0.02] p-1 text-zinc-400 transition-colors hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
+
+                    {isConfirming && (
+                      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-950/35 px-3 py-2 text-[11px]">
+                        <span className="text-rose-200">
+                          {relatedSessions.length > 0
+                            ? `移除后将同步清理该工作区的 ${relatedSessions.length} 个会话记录，确认？`
+                            : `确认从工作区列表中移除 ${ws.id}？`}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveId(null)}
+                            className="rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-zinc-300 hover:bg-white/[0.1]"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmRemoveId(null);
+                              onRemoveWorkspace(ws.id);
+                            }}
+                            className="rounded-lg border border-rose-400/40 bg-rose-500/25 px-2 py-1 font-medium text-rose-100 hover:bg-rose-500/35"
+                          >
+                            确认移除
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {ws.description && (
                       <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-zinc-300">

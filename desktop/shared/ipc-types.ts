@@ -75,10 +75,23 @@ export interface DoctorReport {
   piHealth: { ok: boolean; detail: string };
   routerModel: string;
   workspaceCount: number;
-  workspaceRoots: string[];
+  workspacePaths: string[];
   resetLocks: number;
   quickLaunchShortcut: string;
   detectedTerminal: string;
+}
+
+export interface PickWorkspacesResult {
+  cancelled: boolean;
+  added: WorkspaceProfile[];
+  skipped: string[];
+  workspaces: WorkspaceProfile[];
+}
+
+export interface RemoveWorkspaceResult {
+  ok: boolean;
+  removedId?: string;
+  workspaces: WorkspaceProfile[];
 }
 
 export interface InitialSnapshot {
@@ -179,6 +192,8 @@ export interface RouterDesktopApi {
   getSessionJobs(sessionId: string): Promise<{ jobs: JobRecord[]; logs: Record<string, ParsedJobLog> }>;
   getJobLog(jobId: string): Promise<ParsedJobLog | null>;
   refreshWorkspaces(): Promise<WorkspaceProfile[]>;
+  pickWorkspaces(): Promise<PickWorkspacesResult>;
+  removeWorkspace(workspaceId: string): Promise<RemoveWorkspaceResult>;
   archiveSession(sessionId: string): Promise<{ ok: boolean }>;
   attachSession(sessionId: string): Promise<{ ok: boolean; terminal: string }>;
   runDoctor(): Promise<DoctorReport>;

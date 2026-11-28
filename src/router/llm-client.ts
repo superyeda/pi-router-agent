@@ -1,6 +1,10 @@
 import { spawn } from 'node:child_process';
+import os from 'node:os';
 import { JsonlFramer } from '../adapters/jsonl-framer.js';
 import type { AppConfig } from '../config/config.js';
+import { isDashScopeEndpoint, readPiAliyunCredentials } from './decision-client.js';
+
+export const OPTIMAL_DASHSCOPE_ROUTER_MODEL = 'deepseek-v4.1-flash-1017';
 
 export interface RouterTokenUsage {
   inputTokens: number | null;
@@ -60,27 +64,33 @@ class OpenAiCompatibleClient implements RouterLlmClient {
     private readonly baseUrl: string,
     private readonly model: string,
     private readonly timeoutMs: number,
+    private readonly thinking?: string,
   ) {
     this.label = `openai:${model}`;
   }
 
   async completeJson(systemPrompt: string, userPrompt: string, reportUsage?: ReportUsage): Promise<unknown> {
     const url = `${this.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+    const payload: Record<string, unknown> = {
+      model: this.model,
+      temperature: 0,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+    };
+    if (this.thinking === 'off') {
+      payload.enable_thinking = false;
+    }
+
     const res = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${this.apiKey}`,
       },
-      body: JSON.stringify({
-        model: this.model,
-        temperature: 0,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
 
@@ -269,6 +279,7 @@ class PiStatelessClient implements RouterLlmClient {
 
     const output = await new Promise<string>((resolve, reject) => {
       const child = spawn(this.binary, args, {
+        cwd: os.tmpdir(),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
@@ -341,17 +352,33 @@ class PiStatelessClient implements RouterLlmClient {
   }
 }
 
+function resolveDefaultOpenAiModel(baseUrl: string, explicitModel?: string): string {
+  if (explicitModel) return explicitModel;
+  if (isDashScopeEndpoint(baseUrl) || process.env.DASHSCOPE_API_KEY) {
+    return OPTIMAL_DASHSCOPE_ROUTER_MODEL;
+  }
+  return 'gpt-4o-mini';
+}
+
 export function createRouterLlmClient(config: AppConfig): RouterLlmClient {
   const { provider, model, thinking, baseUrl, timeoutMs } = config.routerLlm;
+  const piCreds = readPiAliyunCredentials();
 
   if (provider === 'openai') {
-    const key = process.env.ROUTER_LLM_API_KEY || process.env.OPENAI_API_KEY;
-    if (!key) throw new Error('未设置 OPENAI_API_KEY 或 ROUTER_LLM_API_KEY');
+    const key =
+      process.env.ROUTER_LLM_API_KEY ||
+      process.env.DASHSCOPE_API_KEY ||
+      process.env.OPENAI_API_KEY ||
+      piCreds.apiKey;
+    if (!key) throw new Error('未设置 OPENAI_API_KEY、DASHSCOPE_API_KEY 或 ROUTER_LLM_API_KEY');
+    const resolvedBaseUrl =
+      baseUrl || process.env.ROUTER_LLM_BASE_URL || piCreds.baseUrl || 'https://api.openai.com/v1';
     return new OpenAiCompatibleClient(
       key,
-      baseUrl || 'https://api.openai.com/v1',
-      model || 'gpt-4o-mini',
+      resolvedBaseUrl,
+      resolveDefaultOpenAiModel(resolvedBaseUrl, model),
       timeoutMs,
+      thinking,
     );
   }
 
@@ -376,24 +403,29 @@ export function createRouterLlmClient(config: AppConfig): RouterLlmClient {
     );
   }
 
-  // auto 自动选择优先级：自定义 OpenAI-compatible -> Gemini -> OpenAI -> Anthropic -> pi CLI 兜底
-  if (process.env.ROUTER_LLM_API_KEY && (baseUrl || process.env.ROUTER_LLM_BASE_URL)) {
+  // auto 自动选择优先级：自定义 OpenAI-compatible -> Gemini -> OpenAI -> Anthropic -> 本机 pi/aliyun 凭据直连 HTTP -> pi CLI 兜底
+  const customOpenAiKey = process.env.ROUTER_LLM_API_KEY || process.env.DASHSCOPE_API_KEY;
+  if (customOpenAiKey && (baseUrl || process.env.ROUTER_LLM_BASE_URL)) {
+    const resolvedBaseUrl = baseUrl || process.env.ROUTER_LLM_BASE_URL!;
     return new OpenAiCompatibleClient(
-      process.env.ROUTER_LLM_API_KEY,
-      baseUrl || process.env.ROUTER_LLM_BASE_URL!,
-      model || 'gpt-4o-mini',
+      customOpenAiKey,
+      resolvedBaseUrl,
+      resolveDefaultOpenAiModel(resolvedBaseUrl, model),
       timeoutMs,
+      thinking,
     );
   }
   if (process.env.GEMINI_API_KEY) {
     return new GeminiRestClient(process.env.GEMINI_API_KEY, model || 'gemini-2.5-flash', timeoutMs);
   }
   if (process.env.OPENAI_API_KEY) {
+    const resolvedBaseUrl = baseUrl || 'https://api.openai.com/v1';
     return new OpenAiCompatibleClient(
       process.env.OPENAI_API_KEY,
-      baseUrl || 'https://api.openai.com/v1',
-      model || 'gpt-4o-mini',
+      resolvedBaseUrl,
+      resolveDefaultOpenAiModel(resolvedBaseUrl, model),
       timeoutMs,
+      thinking,
     );
   }
   if (process.env.ANTHROPIC_API_KEY) {
@@ -401,6 +433,15 @@ export function createRouterLlmClient(config: AppConfig): RouterLlmClient {
       process.env.ANTHROPIC_API_KEY,
       model || 'claude-3-5-haiku-latest',
       timeoutMs,
+    );
+  }
+  if (piCreds.apiKey && piCreds.baseUrl) {
+    return new OpenAiCompatibleClient(
+      piCreds.apiKey,
+      piCreds.baseUrl,
+      resolveDefaultOpenAiModel(piCreds.baseUrl, model),
+      timeoutMs,
+      thinking,
     );
   }
 

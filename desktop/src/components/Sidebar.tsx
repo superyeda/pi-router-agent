@@ -3,6 +3,7 @@ import {
   FolderGit2,
   GitBranch,
   Inbox,
+  Plus,
   Terminal,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -19,6 +20,7 @@ interface SidebarProps {
   carryOverTurnLimit: number;
   onSelectWorkspace: (workspaceId: string | null) => void;
   onSelectSession: (sessionId: string) => void;
+  onAddWorkspaces: () => void;
   onArchiveSession: (sessionId: string) => void;
   onAttachSession: (sessionId: string) => void;
 }
@@ -32,6 +34,7 @@ export function Sidebar({
   carryOverTurnLimit,
   onSelectWorkspace,
   onSelectSession,
+  onAddWorkspaces,
   onArchiveSession,
   onAttachSession,
 }: SidebarProps) {
@@ -84,33 +87,52 @@ export function Sidebar({
           <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
             工作区 ({workspaces.length})
           </span>
+          <button
+            type="button"
+            onClick={onAddWorkspaces}
+            aria-label="添加工作区"
+            className="inline-flex min-h-6 min-w-6 items-center justify-center rounded-md border border-white/[0.08] bg-white/[0.04] p-1 text-zinc-300 transition-colors hover:border-indigo-400/35 hover:bg-indigo-500/20 hover:text-indigo-100"
+          >
+            <Plus className="h-3 w-3" />
+          </button>
         </div>
 
         <div className="ra-scroll max-h-[188px] space-y-0.5 overflow-y-auto pr-0.5">
-          <button
-            type="button"
-            onClick={() => onSelectWorkspace(null)}
-            className={`relative flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
-              selectedWorkspaceId === null
-                ? 'text-white'
-                : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
-            }`}
-          >
-            {selectedWorkspaceId === null && (
-              <motion.span
-                layoutId="sidebar-ws-pill"
-                transition={{ type: 'spring', stiffness: 450, damping: 35 }}
-                className="absolute inset-0 rounded-lg border border-indigo-400/25 bg-indigo-500/15"
-              />
-            )}
-            <span className="relative z-10 flex items-center gap-2 font-medium">
-              <Inbox className="h-3.5 w-3.5 text-indigo-300" />
-              全部工作区
-            </span>
-            <span className="relative z-10 font-mono text-[10.5px] tabular-nums text-zinc-400">
-              {sessions.filter((s) => s.status !== 'archived').length}
-            </span>
-          </button>
+          {workspaces.length === 0 ? (
+            <button
+              type="button"
+              onClick={onAddWorkspaces}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-white/[0.12] bg-white/[0.02] px-2.5 py-2.5 text-xs text-zinc-300 transition-colors hover:border-indigo-400/40 hover:bg-indigo-500/12 hover:text-indigo-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              选择工作区目录
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onSelectWorkspace(null)}
+              className={`relative flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
+                selectedWorkspaceId === null
+                  ? 'text-white'
+                  : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
+              }`}
+            >
+              {selectedWorkspaceId === null && (
+                <motion.span
+                  layoutId="sidebar-ws-pill"
+                  transition={{ type: 'spring', stiffness: 450, damping: 35 }}
+                  className="absolute inset-0 rounded-lg border border-indigo-400/25 bg-indigo-500/15"
+                />
+              )}
+              <span className="relative z-10 flex items-center gap-2 font-medium">
+                <Inbox className="h-3.5 w-3.5 text-indigo-300" />
+                全部工作区
+              </span>
+              <span className="relative z-10 font-mono text-[10.5px] tabular-nums text-zinc-400">
+                {sessions.filter((s) => s.status !== 'archived').length}
+              </span>
+            </button>
+          )}
 
           {workspaces.map((ws) => {
             const isSelected = selectedWorkspaceId === ws.id;

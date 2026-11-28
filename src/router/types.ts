@@ -10,7 +10,7 @@ export const RunnerUpSchema = z.object({
   workspaceId: z.string().nullable().default(null),
   sessionId: z.string().nullable().default(null),
   matchStrength: MatchStrengthSchema,
-  reason: z.string().default(''),
+  reason: z.string().nullable().optional().transform((v) => v ?? ''),
 });
 export type RunnerUp = z.infer<typeof RunnerUpSchema>;
 
@@ -20,9 +20,9 @@ export const LlmRoutingOutputSchema = z.object({
   sessionId: z.string().nullable().default(null),
   matchStrength: MatchStrengthSchema,
   ambiguity: AmbiguityLevelSchema.default('none'),
-  evidence: z.array(z.string()).default([]),
+  evidence: z.array(z.string()).nullable().optional().transform((v) => v ?? []),
   reason: z.string().min(1),
-  suggestedTitle: z.string().default('新任务'),
+  suggestedTitle: z.string().nullable().optional().transform((v) => v?.trim() || '新任务'),
   runnerUp: RunnerUpSchema.nullable().default(null),
 });
 export type LlmRoutingOutput = z.infer<typeof LlmRoutingOutputSchema>;
@@ -55,5 +55,5 @@ export interface RoutingDecision {
   needsClarification: boolean;
   candidates: RoutingCandidate[];
   cleanedPrompt: string;
-  source: 'explicit' | 'llm';
+  source: 'explicit' | 'decision' | 'llm';
 }

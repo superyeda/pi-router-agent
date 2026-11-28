@@ -249,4 +249,248 @@ describe('RouterEngine', () => {
     expect(decision.candidates.length).toBeGreaterThanOrEqual(2);
     expect(decision.candidates.some((c) => c.workspaceId === 'deskdrop')).toBe(true);
   });
+
+  it('accepts nullable suggestedTitle and evidence from LLM output', async () => {
+    const engine = new RouterEngine(
+      config,
+      mockLlm({
+        workspaceId: 'api-fingerprint-console',
+        action: 'reuse',
+        sessionId: 's01',
+        matchStrength: 'exact',
+        ambiguity: 'none',
+        evidence: null,
+        reason: '延续 JWT 排查',
+        suggestedTitle: null,
+        runnerUp: null,
+      }),
+    );
+
+    const decision = await engine.route({
+      prompt: '把 src/auth/token.ts 的刷新锁再加个重试日志',
+      workspaces,
+      sessions,
+      now: NOW,
+    });
+
+    expect(decision.action).toBe('reuse');
+    expect(decision.sessionId).toBe('s01');
+    expect(decision.suggestedTitle).toBe('新任务');
+  });
+
+  it('prioritizes mentioned workspaces and their sessions ahead of Layer 1 truncation', async () => {
+    const manyWorkspaces: WorkspaceProfile[] = Array.from({ length: 25 }, (_, i) => ({
+      id: `ws-${String(i + 1).padStart(2, '0')}`,
+      name: `ws-${String(i + 1).padStart(2, '0')}`,
+      path: `/tmp/ws-${i + 1}`,
+      aliases: [],
+      description: `Workspace ${i + 1}`,
+      techStack: ['TypeScript'],
+      gitBranch: 'main',
+      recentCommits: [],
+      recentPaths: [],
+      lastModifiedAt: NOW.toISOString(),
+      scannedAt: NOW.toISOString(),
+    }));
+    const manySessions: SessionCard[] = Array.from({ length: 20 }, (_, i) => ({
+      id: `s${String(i + 10).padStart(2, '0')}`,
+      seq: i + 10,
+      externalSessionId: `ext-${i + 10}`,
+      adapter: 'pi',
+      workspaceId: `ws-${String(i + 6).padStart(2, '0')}`,
+      title: `任务 ${i + 1}`,
+      summary: '进度正常',
+      touchedModules: [],
+      status: 'active',
+      runState: 'idle',
+      turnCount: 3,
+      createdAt: NOW.toISOString(),
+      // 让 ws-23 对应的会话刻意比前面更早，测试置顶保留
+      lastActiveAt:
+        i + 6 === 23 ? '2026-11-26T00:00:00.000Z' : '2026-11-27T09:50:00.000Z',
+    }));
+
+    let capturedUserPrompt = '';
+    const engine = new RouterEngine(config, {
+      label: 'capture',
+      async completeJson(_sys, user) {
+        capturedUserPrompt = user;
+        return {
+          workspaceId: 'ws-23',
+          action: 'reuse',
+          sessionId: 's27',
+          matchStrength: 'exact',
+          ambiguity: 'none',
+          evidence: ['ws_mention'],
+          reason: '命中 ws-23',
+          suggestedTitle: null,
+          runnerUp: null,
+        };
+      },
+    });
+
+    const decision = await engine.route({
+      prompt: '帮我更新一下 ws-23 的配置项',
+      workspaces: manyWorkspaces,
+      sessions: manySessions,
+      now: NOW,
+    });
+
+    expect(capturedUserPrompt).toContain('"id": "ws-23"');
+    expect(capturedUserPrompt).toContain('"workspaceId": "ws-23"');
+    expect(decision.workspaceId).toBe('ws-23');
+    expect(decision.action).toBe('reuse');
+    expect(decision.sessionId).toBe('s27');
+  });
+
+  it('uses Layer 0.5 DecisionModel fast-path on high-confidence reuse without calling LLM', async () => {
+    let llmCalled = false;
+    const engine = new RouterEngine(
+      config,
+      {
+        label: 'never',
+        async completeJson() {
+          llmCalled = true;
+          return {};
+        },
+      },
+      undefined,
+      {
+        label: 'systemone:decision-model-preview',
+        async decide() {
+          return {
+            model: 'decision-model-preview',
+            latency_ms: 40,
+            answers: {
+              workspace: {
+                type: 'choice',
+                choice: 'api-fingerprint-console',
+                confidence: 0.96,
+                probabilities: { 'api-fingerprint-console': 0.98, deskdrop: 0.01, __clarify__: 0.01 },
+              },
+              target_session: {
+                type: 'choice',
+                choice: 's01',
+                confidence: 0.9,
+                probabilities: { s01: 0.91, __new__: 0.08, __clarify__: 0.01 },
+              },
+              is_ambiguous: { type: 'noul', noul: 0.05 },
+            },
+          };
+        },
+      },
+    );
+
+    const decision = await engine.route({
+      prompt: '把刚才的 JWT 刷新并发锁再检查一下',
+      workspaces,
+      sessions,
+      now: NOW,
+    });
+
+    expect(llmCalled).toBe(false);
+    expect(decision.source).toBe('decision');
+    expect(decision.workspaceId).toBe('api-fingerprint-console');
+    expect(decision.action).toBe('reuse');
+    expect(decision.sessionId).toBe('s01');
+  });
+
+  it('falls back to LLM with DecisionModel Top-K workspaces prioritized and tolerates pre-router errors', async () => {
+    const manyWorkspaces: WorkspaceProfile[] = Array.from({ length: 25 }, (_, i) => ({
+      id: `ws-${String(i + 1).padStart(2, '0')}`,
+      name: `ws-${String(i + 1).padStart(2, '0')}`,
+      path: `/tmp/ws-${i + 1}`,
+      aliases: [],
+      description: `Workspace ${i + 1}`,
+      techStack: ['TypeScript'],
+      gitBranch: 'main',
+      recentCommits: [],
+      recentPaths: [],
+      lastModifiedAt: NOW.toISOString(),
+      scannedAt: NOW.toISOString(),
+    }));
+
+    // 1) 未命中快通道护栏时：把 Top-K 候选题 ws-24 置顶传给 LLM
+    let capturedPrompt = '';
+    const engineWithFallback = new RouterEngine(
+      config,
+      {
+        label: 'mock-llm',
+        async completeJson(_sys, user) {
+          capturedPrompt = user;
+          return {
+            workspaceId: 'ws-24',
+            action: 'new',
+            sessionId: null,
+            matchStrength: 'strong',
+            ambiguity: 'none',
+            evidence: ['stack'],
+            reason: '命中 ws-24',
+            suggestedTitle: '新任务',
+            runnerUp: null,
+          };
+        },
+      },
+      undefined,
+      {
+        label: 'systemone:decision-model-preview',
+        async decide() {
+          return {
+            model: 'decision-model-preview',
+            answers: {
+              workspace: {
+                type: 'choice',
+                choice: 'ws-24',
+                confidence: 0.72,
+                probabilities: { 'ws-24': 0.72, 'ws-01': 0.2, __clarify__: 0.08 },
+              },
+              is_ambiguous: { type: 'noul', noul: 0.25 },
+            },
+          };
+        },
+      },
+    );
+
+    const fallbackDecision = await engineWithFallback.route({
+      prompt: '处理某个未点名但特征指向后端的任务',
+      workspaces: manyWorkspaces,
+      sessions: [],
+      now: NOW,
+    });
+    expect(capturedPrompt).toContain('"id": "ws-24"');
+    expect(fallbackDecision.source).toBe('llm');
+    expect(fallbackDecision.workspaceId).toBe('ws-24');
+
+    // 2) 预路由抛出异常时静默降级至 LLM，不影响正常路由
+    const engineOnError = new RouterEngine(
+      config,
+      mockLlm({
+        workspaceId: 'deskdrop',
+        action: 'new',
+        sessionId: null,
+        matchStrength: 'strong',
+        ambiguity: 'none',
+        evidence: [],
+        reason: 'LLM 兜底成功',
+        suggestedTitle: '兜底任务',
+        runnerUp: null,
+      }),
+      undefined,
+      {
+        label: 'systemone:broken',
+        async decide() {
+          throw new Error('429 rate limited');
+        },
+      },
+    );
+
+    const recovered = await engineOnError.route({
+      prompt: '给 deskdrop 写个新脚本',
+      workspaces,
+      sessions,
+      now: NOW,
+    });
+    expect(recovered.source).toBe('llm');
+    expect(recovered.workspaceId).toBe('deskdrop');
+  });
 });

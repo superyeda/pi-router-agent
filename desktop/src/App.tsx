@@ -28,6 +28,8 @@ export function App() {
     resolveClarification,
     fixTarget,
     refreshWorkspaces,
+    pickWorkspaces,
+    removeWorkspace,
     archiveSession,
     attachSession,
     dismissToast,
@@ -106,6 +108,7 @@ export function App() {
               if (activeView === 'workspaces') setActiveView('feed');
             }}
             onSelectSession={openSession}
+            onAddWorkspaces={() => void pickWorkspaces()}
             onArchiveSession={(id) => void archiveSession(id)}
             onAttachSession={(id) => void attachSession(id)}
           />
@@ -146,6 +149,8 @@ export function App() {
                 workspaces={state.workspaces}
                 sessions={state.sessions}
                 onRefresh={() => void handleRefresh()}
+                onAddWorkspaces={() => void pickWorkspaces()}
+                onRemoveWorkspace={(wsId) => void removeWorkspace(wsId)}
                 onQuickPromptWorkspace={(wsId) => {
                   setDraftPrefix(`@${wsId}`);
                   setActiveView('feed');

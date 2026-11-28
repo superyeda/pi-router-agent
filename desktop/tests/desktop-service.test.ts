@@ -21,8 +21,11 @@ import { RouterDesktopService } from '../electron/desktop-service.js';
 import type { DesktopEvent } from '../shared/ipc-types.js';
 
 function createMockRuntime(tmpDir: string, llmOutput: Record<string, unknown>) {
-  const config = loadConfig(path.join(tmpDir, 'config.json'));
-  config.workspaceRoots = [tmpDir];
+  const configPath = path.join(tmpDir, 'config.json');
+  const config = loadConfig(configPath);
+  const wsPath = path.join(tmpDir, 'demo-app');
+  fs.mkdirSync(wsPath, { recursive: true });
+  config.workspaces = [wsPath];
   const db = openDatabase(':memory:');
   const workspaceRepo = new WorkspaceRepo(db);
   const sessionRepo = new SessionRepo(db);
@@ -30,8 +33,6 @@ function createMockRuntime(tmpDir: string, llmOutput: Record<string, unknown>) {
   const jobRepo = new JobRepo(db);
   const routerMetricsRepo = new RouterMetricsRepo(db);
 
-  const wsPath = path.join(tmpDir, 'demo-app');
-  fs.mkdirSync(wsPath, { recursive: true });
   const now = new Date().toISOString();
   workspaceRepo.upsert({
     id: 'demo-app',
@@ -96,6 +97,7 @@ function createMockRuntime(tmpDir: string, llmOutput: Record<string, unknown>) {
     llmClient,
     adapter,
     routerMetricsRepo,
+    configPath,
   );
 
   // 避免测试时覆盖我们手工插入的 workspace 缓存
@@ -103,6 +105,7 @@ function createMockRuntime(tmpDir: string, llmOutput: Record<string, unknown>) {
 
   const runtime = {
     config,
+    configPath,
     db,
     workspaceRepo,
     sessionRepo,
@@ -247,6 +250,42 @@ describe('RouterDesktopService', () => {
     expect(fixed.job.id).toBe('j02');
 
     await service.waitForAll();
+    service.dispose();
+  });
+
+  it('adds and removes user-selected workspaces and reports workspacePaths in doctor', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-desktop-ws-'));
+    tmpDirs.push(tmp);
+    const runtime = createMockRuntime(tmp, {});
+    const events: DesktopEvent[] = [];
+
+    const service = new RouterDesktopService(
+      runtime,
+      { onEvent: (e) => events.push(e) },
+      {
+        dbPath: ':memory:',
+        configPath: runtime.configPath,
+        logsDir: path.join(tmp, 'logs'),
+        enableExternalDbWatch: false,
+      },
+    );
+
+    const extraDir = path.join(tmp, 'worker-api');
+    fs.mkdirSync(extraDir, { recursive: true });
+    fs.writeFileSync(path.join(extraDir, 'package.json'), '{"name":"worker-api"}');
+
+    const added = service.addWorkspaces([extraDir]);
+    expect(added.added.map((w) => w.id)).toContain('worker-api');
+    expect(events.some((e) => e.type === 'snapshot:sync')).toBe(true);
+
+    const doctor = await service.runDoctor();
+    expect(doctor.workspacePaths).toContain(path.resolve(extraDir));
+
+    const removed = service.removeWorkspace('worker-api');
+    expect(removed.ok).toBe(true);
+    expect(removed.removedId).toBe('worker-api');
+    expect(removed.workspaces.map((w) => w.id)).not.toContain('worker-api');
+
     service.dispose();
   });
 });

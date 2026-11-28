@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentAdapter, AgentRunRequest } from '../src/adapters/types.js';
 import { RouterDispatcher } from '../src/app/dispatcher.js';
-import { AppConfigSchema } from '../src/config/config.js';
+import { AppConfigSchema, loadConfig } from '../src/config/config.js';
 import type { RouterLlmClient } from '../src/router/llm-client.js';
 import { AuditRepo } from '../src/store/audit-repo.js';
 import { openDatabase } from '../src/store/db.js';
@@ -31,12 +31,13 @@ describe('RouterDispatcher end-to-end orchestration', () => {
       JSON.stringify({ name: 'payment-api', description: 'Stripe payment backend' }),
     );
 
+    const configPath = path.join(root, 'config.json');
     const db = openDatabase(':memory:');
     const wsRepo = new WorkspaceRepo(db);
     const sessRepo = new SessionRepo(db);
     const auditRepo = new AuditRepo(db);
     const config = AppConfigSchema.parse({
-      workspaceRoots: [root],
+      workspaces: [projA],
       routing: { carryOverTurnLimit: 2 },
     });
 
@@ -78,9 +79,11 @@ describe('RouterDispatcher end-to-end orchestration', () => {
       auditRepo,
       llmClient,
       adapter,
+      undefined,
+      configPath,
     );
 
-    return { db, sessRepo, auditRepo, dispatcher, recordedRuns };
+    return { root, configPath, db, wsRepo, sessRepo, auditRepo, dispatcher, recordedRuns };
   }
 
   it('creates session, updates card, reuses it, then triggers carry_over at turn limit', async () => {
@@ -161,6 +164,28 @@ describe('RouterDispatcher end-to-end orchestration', () => {
     expect(recordedRuns[2]!.externalSessionId).not.toBe(recordedRuns[0]!.externalSessionId);
     expect(recordedRuns[2]!.prompt).toContain('前情摘要');
     expect(sessRepo.getById('s01')?.status).toBe('archived');
+
+    db.close();
+  });
+
+  it('adds and removes workspaces with config persistence and db cleanup', () => {
+    const { root, configPath, db, wsRepo, dispatcher } = setupFixture([]);
+    const extraDir = path.join(root, 'extra-ui');
+    fs.mkdirSync(extraDir, { recursive: true });
+    fs.writeFileSync(path.join(extraDir, 'package.json'), JSON.stringify({ name: 'extra-ui' }));
+
+    const added = dispatcher.addWorkspaces([extraDir, extraDir]);
+    expect(added.added.map((w) => w.id)).toEqual(['extra-ui']);
+    expect(added.skipped).toEqual([path.resolve(extraDir)]);
+    expect(loadConfig(configPath).workspaces).toContain(path.resolve(extraDir));
+    expect(wsRepo.getById('extra-ui')).not.toBeNull();
+
+    expect(() => dispatcher.addWorkspaces([path.join(root, 'non-existent')])).toThrow(/不存在/);
+
+    const removed = dispatcher.removeWorkspace('extra-ui');
+    expect(removed.removed?.id).toBe('extra-ui');
+    expect(wsRepo.getById('extra-ui')).toBeNull();
+    expect(loadConfig(configPath).workspaces).not.toContain(path.resolve(extraDir));
 
     db.close();
   });

@@ -22,8 +22,37 @@ export {
   getDbPath,
   getHomeDir,
   loadConfig,
+  normalizeWorkspacePath,
   saveConfig,
 } from './config/config.js';
+export {
+  createDecisionClientFromConfig,
+  createSystemOneClient,
+  evaluateWithDecisionModel,
+  isDashScopeEndpoint,
+  normalizeSystemOneUrl,
+  readPiAliyunCredentials,
+  type SystemOneClient,
+  type SystemOneRequest,
+  type SystemOneResponse,
+} from './router/decision-client.js';
+export { type ExplicitParseResult, parseExplicitSignals } from './router/explicit-parser.js';
+export {
+  createRouterLlmClient,
+  OPTIMAL_DASHSCOPE_ROUTER_MODEL,
+  type RouterLlmClient,
+  type RouterTokenUsage,
+} from './router/llm-client.js';
+export {
+  buildRoutingSystemPrompt,
+  buildRoutingUserPrompt,
+  type RoutingPromptInput,
+} from './router/prompt-builder.js';
+export {
+  type RouteRequest,
+  RouterEngine,
+  type RouterPromptHooks,
+} from './router/router-engine.js';
 export type { RoutingCandidate, RoutingDecision } from './router/types.js';
 export { AuditRepo, type RoutingLogRecord } from './store/audit-repo.js';
 export { openDatabase, type RouterDb } from './store/db.js';

@@ -1,18 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AppConfig } from '../config/config.js';
+import { type AppConfig, normalizeWorkspacePath } from '../config/config.js';
 import type { WorkspaceProfile, WorkspaceRepo } from '../store/workspace-repo.js';
-
-const PROJECT_MARKERS = [
-  '.git',
-  'package.json',
-  'pyproject.toml',
-  'Cargo.toml',
-  'go.mod',
-  'README.md',
-  'readme.md',
-];
 
 const GENERIC_ALIAS_STOPWORDS = new Set([
   'app',
@@ -29,10 +19,6 @@ const GENERIC_ALIAS_STOPWORDS = new Set([
   'server',
   'client',
 ]);
-
-function isProjectDirectory(dirPath: string): boolean {
-  return PROJECT_MARKERS.some((marker) => fs.existsSync(path.join(dirPath, marker)));
-}
 
 function deriveAliases(dirName: string, pkgName?: string): string[] {
   const candidates = new Set<string>();
@@ -249,58 +235,76 @@ export function profileWorkspaceDirectory(
   };
 }
 
-export function discoverWorkspacePaths(config: AppConfig): string[] {
-  const ignoreSet = new Set(config.ignoreDirs);
+export function resolveConfiguredWorkspacePaths(config: AppConfig): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
 
-  for (const root of config.workspaceRoots) {
-    const absRoot = path.resolve(root);
-    if (!fs.existsSync(absRoot)) continue;
-    let entries: fs.Dirent[];
+  for (const rawPath of config.workspaces) {
+    const absPath = normalizeWorkspacePath(rawPath);
+    if (seen.has(absPath)) continue;
     try {
-      entries = fs.readdirSync(absRoot, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      if (entry.name.startsWith('.') || ignoreSet.has(entry.name)) continue;
-      const candidate = path.join(absRoot, entry.name);
-      if (isProjectDirectory(candidate) && !seen.has(candidate)) {
-        seen.add(candidate);
-        result.push(candidate);
+      if (fs.existsSync(absPath) && fs.statSync(absPath).isDirectory()) {
+        seen.add(absPath);
+        result.push(absPath);
       }
-    }
-  }
-
-  for (const extra of config.extraWorkspaces) {
-    const absExtra = path.resolve(extra);
-    if (fs.existsSync(absExtra) && fs.statSync(absExtra).isDirectory() && !seen.has(absExtra)) {
-      seen.add(absExtra);
-      result.push(absExtra);
+    } catch {
+      // 忽略无法访问的路径
     }
   }
 
   return result;
 }
 
-function assignUniqueIds(paths: string[]): Array<{ id: string; dirPath: string }> {
-  const baseCounts = new Map<string, number>();
-  for (const p of paths) {
-    const base = path.basename(p);
-    baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+/**
+ * 分配稳定且唯一的 workspace ID：
+ * 1. 已存在于数据库中的工作区路径直接复用原有 ID，防止触发 sessions 表 ON DELETE CASCADE 误删历史会话；
+ * 2. 新增路径优先使用目录名，冲突时退化为 `父目录名/目录名`，仍冲突则追加数字后缀。
+ */
+function assignStableUniqueIds(
+  paths: string[],
+  existingByPath: Map<string, WorkspaceProfile>,
+): Array<{ id: string; dirPath: string }> {
+  const usedIds = new Set<string>();
+  const assignedByPath = new Map<string, string>();
+  const newPaths: string[] = [];
+
+  for (const dirPath of paths) {
+    const existing = existingByPath.get(dirPath);
+    if (existing) {
+      usedIds.add(existing.id);
+      assignedByPath.set(dirPath, existing.id);
+    } else {
+      newPaths.push(dirPath);
+    }
   }
 
-  return paths.map((dirPath) => {
+  const newBaseCounts = new Map<string, number>();
+  for (const dirPath of newPaths) {
     const base = path.basename(dirPath);
-    if ((baseCounts.get(base) ?? 0) <= 1) {
-      return { id: base, dirPath };
-    }
+    newBaseCounts.set(base, (newBaseCounts.get(base) ?? 0) + 1);
+  }
+
+  for (const dirPath of newPaths) {
+    const base = path.basename(dirPath);
     const parent = path.basename(path.dirname(dirPath));
-    return { id: `${parent}/${base}`, dirPath };
-  });
+    const preferred =
+      !usedIds.has(base) && (newBaseCounts.get(base) ?? 0) <= 1 ? base : `${parent}/${base}`;
+
+    let candidate = preferred;
+    let suffix = 2;
+    while (usedIds.has(candidate)) {
+      candidate = `${preferred}-${suffix}`;
+      suffix += 1;
+    }
+
+    usedIds.add(candidate);
+    assignedByPath.set(dirPath, candidate);
+  }
+
+  return paths.map((dirPath) => ({
+    id: assignedByPath.get(dirPath)!,
+    dirPath,
+  }));
 }
 
 export function scanWorkspaces(
@@ -311,7 +315,7 @@ export function scanWorkspaces(
   const nowDate = options?.now ?? new Date();
   const force = options?.force ?? false;
 
-  if (!force) {
+  if (!force && config.workspaces.length > 0) {
     const latestScan = repo.getLatestScannedAt();
     if (latestScan) {
       const ageMs = nowDate.getTime() - Date.parse(latestScan);
@@ -322,8 +326,9 @@ export function scanWorkspaces(
     }
   }
 
-  const paths = discoverWorkspacePaths(config);
-  const assigned = assignUniqueIds(paths);
+  const paths = resolveConfiguredWorkspacePaths(config);
+  const existingByPath = new Map(repo.listAll().map((ws) => [ws.path, ws]));
+  const assigned = assignStableUniqueIds(paths, existingByPath);
   const nowIso = nowDate.toISOString();
   const validIds = new Set<string>();
 

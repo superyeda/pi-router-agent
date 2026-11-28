@@ -1,7 +1,9 @@
+import fs from 'node:fs';
 import type { AgentAdapter, AgentRunResult, AgentStreamCallbacks } from '../adapters/types.js';
-import type { AppConfig } from '../config/config.js';
+import { type AppConfig, loadConfig, normalizeWorkspacePath, saveConfig } from '../config/config.js';
 import { scanWorkspaces } from '../discovery/workspace-scanner.js';
 import { generateSessionCardUpdate } from '../router/card-updater.js';
+import { createDecisionClientFromConfig } from '../router/decision-client.js';
 import type { RouterLlmClient } from '../router/llm-client.js';
 import { RouterEngine } from '../router/router-engine.js';
 import type { RoutingCandidate, RoutingDecision } from '../router/types.js';
@@ -70,6 +72,7 @@ export function buildCarryOverPrompt(source: SessionCard, newPrompt: string): st
 export class RouterDispatcher {
   private readonly engine: RouterEngine;
   private readonly cardClient: RouterLlmClient;
+  readonly routerModelLabel: string;
 
   constructor(
     private readonly config: AppConfig,
@@ -79,13 +82,117 @@ export class RouterDispatcher {
     llmClient: RouterLlmClient,
     private readonly adapter: AgentAdapter,
     metrics?: RouterMetricsRepo,
+    private readonly configPath?: string,
   ) {
-    this.engine = new RouterEngine(config, metrics?.track(llmClient, 'routing') ?? llmClient);
+    const rawDecisionClient = createDecisionClientFromConfig(config);
+    const trackedDecision = rawDecisionClient
+      ? (metrics?.trackDecision(rawDecisionClient) ?? rawDecisionClient)
+      : undefined;
+    this.routerModelLabel = trackedDecision
+      ? `hybrid(${trackedDecision.label} + ${llmClient.label})`
+      : llmClient.label;
+    this.engine = new RouterEngine(
+      config,
+      metrics?.track(llmClient, 'routing') ?? llmClient,
+      undefined,
+      trackedDecision,
+    );
     this.cardClient = metrics?.track(llmClient, 'session_card') ?? llmClient;
   }
 
+  private syncWorkspacesFromDisk(): void {
+    if (!this.configPath || process.env.ROUTER_WORKSPACES) return;
+    if (!fs.existsSync(this.configPath)) return;
+    try {
+      const latest = loadConfig(this.configPath);
+      this.config.workspaces = [...latest.workspaces];
+    } catch {
+      // 忽略短暂写入竞态或不可读情况，保留内存配置
+    }
+  }
+
   refreshWorkspaces(force = false): WorkspaceProfile[] {
+    if (force) {
+      this.syncWorkspacesFromDisk();
+    }
     return scanWorkspaces(this.config, this.workspaceRepo, { force });
+  }
+
+  addWorkspaces(rawPaths: string[]): {
+    added: WorkspaceProfile[];
+    skipped: string[];
+    workspaces: WorkspaceProfile[];
+  } {
+    this.syncWorkspacesFromDisk();
+
+    const normalizedExisting = new Set(
+      this.config.workspaces.map((p) => normalizeWorkspacePath(p)),
+    );
+    const addedPaths: string[] = [];
+    const skipped: string[] = [];
+
+    for (const raw of rawPaths) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const absPath = normalizeWorkspacePath(trimmed);
+      if (!fs.existsSync(absPath) || !fs.statSync(absPath).isDirectory()) {
+        throw new Error(`工作区目录不存在或不是有效文件夹: ${absPath}`);
+      }
+      if (normalizedExisting.has(absPath)) {
+        skipped.push(absPath);
+        continue;
+      }
+      normalizedExisting.add(absPath);
+      this.config.workspaces.push(absPath);
+      addedPaths.push(absPath);
+    }
+
+    if (addedPaths.length > 0 && this.configPath) {
+      saveConfig(this.config, this.configPath);
+    }
+
+    const workspaces = scanWorkspaces(this.config, this.workspaceRepo, { force: true });
+    const addedPathSet = new Set(addedPaths);
+    const added = workspaces.filter((ws) => addedPathSet.has(ws.path));
+    return { added, skipped, workspaces };
+  }
+
+  removeWorkspace(idOrPath: string): {
+    removed: WorkspaceProfile | null;
+    workspaces: WorkspaceProfile[];
+  } {
+    this.syncWorkspacesFromDisk();
+    const trimmed = idOrPath.trim();
+    if (!trimmed) {
+      return { removed: null, workspaces: this.workspaceRepo.listAll() };
+    }
+
+    const absInput = normalizeWorkspacePath(trimmed);
+    const found =
+      this.workspaceRepo.getById(trimmed) ?? this.workspaceRepo.getByPath(absInput);
+
+    const targetPath = found
+      ? normalizeWorkspacePath(found.path)
+      : this.config.workspaces.some((p) => normalizeWorkspacePath(p) === absInput)
+        ? absInput
+        : null;
+
+    if (!targetPath) {
+      return { removed: null, workspaces: this.workspaceRepo.listAll() };
+    }
+
+    const prevCount = this.config.workspaces.length;
+    this.config.workspaces = this.config.workspaces.filter(
+      (p) => normalizeWorkspacePath(p) !== targetPath,
+    );
+    const changed = this.config.workspaces.length !== prevCount;
+
+    if (changed && this.configPath) {
+      saveConfig(this.config, this.configPath);
+    }
+
+    const workspaces = scanWorkspaces(this.config, this.workspaceRepo, { force: true });
+    return { removed: found, workspaces };
   }
 
   /**

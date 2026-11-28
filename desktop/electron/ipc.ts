@@ -36,6 +36,7 @@ export interface WindowControllers {
   openMainWindow: (focusSessionId?: string) => void;
   hideQuickWindow: () => void;
   resizeQuickWindow: (height: number) => void;
+  pickWorkspaceDirs: () => Promise<string[] | null>;
 }
 
 export function registerIpcHandlers(
@@ -74,6 +75,28 @@ export function registerIpcHandlers(
 
   ipcMain.handle('ra:refreshWorkspaces', () => {
     return service.refreshWorkspaces();
+  });
+
+  ipcMain.handle('ra:pickWorkspaces', async () => {
+    const dirs = await windows.pickWorkspaceDirs();
+    if (!dirs || dirs.length === 0) {
+      return {
+        cancelled: true,
+        added: [],
+        skipped: [],
+        workspaces: service.getSnapshot(true).workspaces,
+      };
+    }
+    const res = service.addWorkspaces(dirs);
+    return {
+      cancelled: false,
+      ...res,
+    };
+  });
+
+  ipcMain.handle('ra:removeWorkspace', (_evt, rawWorkspaceId: unknown) => {
+    const workspaceId = z.string().min(1).max(256).parse(rawWorkspaceId);
+    return service.removeWorkspace(workspaceId);
   });
 
   ipcMain.handle('ra:archiveSession', (_evt, rawSessionId: unknown) => {

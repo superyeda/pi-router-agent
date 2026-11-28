@@ -3,8 +3,16 @@ import type { SessionCard } from '../store/session-repo.js';
 import type { WorkspaceProfile } from '../store/workspace-repo.js';
 import { computeConfidence } from './confidence.js';
 import { parseExplicitSignals } from './explicit-parser.js';
+import {
+  evaluateWithDecisionModel,
+  type SystemOneClient,
+} from './decision-client.js';
 import type { RouterLlmClient } from './llm-client.js';
-import { buildRoutingSystemPrompt, buildRoutingUserPrompt } from './prompt-builder.js';
+import {
+  buildRoutingSystemPrompt,
+  buildRoutingUserPrompt,
+  type RoutingPromptInput,
+} from './prompt-builder.js';
 import {
   LlmRoutingOutputSchema,
   type RoutingCandidate,
@@ -18,23 +26,65 @@ export interface RouteRequest {
   now?: Date;
 }
 
+function selectCandidateWorkspaces(
+  workspaces: WorkspaceProfile[],
+  mentioned: WorkspaceProfile[],
+  maxWorkspaces: number,
+): WorkspaceProfile[] {
+  if (workspaces.length <= maxWorkspaces && mentioned.length === 0) {
+    return workspaces;
+  }
+  const picked: WorkspaceProfile[] = [];
+  const seen = new Set<string>();
+  for (const ws of mentioned) {
+    if (seen.has(ws.id)) continue;
+    seen.add(ws.id);
+    picked.push(ws);
+    if (picked.length >= maxWorkspaces) return picked;
+  }
+  for (const ws of workspaces) {
+    if (seen.has(ws.id)) continue;
+    seen.add(ws.id);
+    picked.push(ws);
+    if (picked.length >= maxWorkspaces) break;
+  }
+  return picked;
+}
+
 function selectPromptSessions(
   sessions: SessionCard[],
   maxPerWorkspace: number,
   maxTotal: number,
+  prioritizedWorkspaceIds?: Set<string>,
 ): SessionCard[] {
   const sorted = [...sessions]
     .filter((s) => s.status !== 'archived')
     .sort((a, b) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt));
 
   const perWsCount = new Map<string, number>();
+  const pickedIds = new Set<string>();
   const picked: SessionCard[] = [];
 
-  for (const s of sorted) {
+  const tryPick = (s: SessionCard) => {
+    if (picked.length >= maxTotal || pickedIds.has(s.id)) return;
     const count = perWsCount.get(s.workspaceId) ?? 0;
-    if (count >= maxPerWorkspace) continue;
+    if (count >= maxPerWorkspace) return;
     perWsCount.set(s.workspaceId, count + 1);
+    pickedIds.add(s.id);
     picked.push(s);
+  };
+
+  if (prioritizedWorkspaceIds && prioritizedWorkspaceIds.size > 0) {
+    for (const s of sorted) {
+      if (prioritizedWorkspaceIds.has(s.workspaceId)) {
+        tryPick(s);
+      }
+      if (picked.length >= maxTotal) break;
+    }
+  }
+
+  for (const s of sorted) {
+    tryPick(s);
     if (picked.length >= maxTotal) break;
   }
   return picked;
@@ -118,10 +168,17 @@ function buildCandidates(params: {
   return candidates;
 }
 
+export interface RouterPromptHooks {
+  buildSystemPrompt?: () => string;
+  buildUserPrompt?: (input: RoutingPromptInput) => string;
+}
+
 export class RouterEngine {
   constructor(
     private readonly config: AppConfig,
     private readonly llmClient: RouterLlmClient,
+    private readonly promptHooks?: RouterPromptHooks,
+    private readonly decisionClient?: SystemOneClient,
   ) {}
 
   async route(req: RouteRequest): Promise<RoutingDecision> {
@@ -131,7 +188,7 @@ export class RouterEngine {
     }
     if (req.workspaces.length === 0) {
       throw new Error(
-        `未发现任何有效工作区，请检查配置中的 workspaceRoots (${this.config.workspaceRoots.join(', ')})`,
+        '尚未添加任何工作区，请使用 `ra ws add <目录>` 或在桌面端点击「添加工作区」选择本地项目目录。',
       );
     }
 
@@ -208,25 +265,62 @@ export class RouterEngine {
       }
     }
 
-    // Layer 1: 装配工作区画像与 Top-K 活跃状态卡
+    // Layer 0.5: 可选 System One 决策模型预路由（高置信快通道放行 + Top-K 候选置顶预筛，异常静默降级至 Layer 2）
+    let decisionTopWorkspaces: WorkspaceProfile[] = [];
+    if (this.decisionClient) {
+      try {
+        const preResult = await evaluateWithDecisionModel({
+          config: this.config,
+          client: this.decisionClient,
+          signals,
+          workspaces: req.workspaces,
+          activeSessions,
+          now,
+        });
+        if (preResult.fastPathDecision) {
+          return preResult.fastPathDecision;
+        }
+        const wsLookup = new Map(req.workspaces.map((w) => [w.id, w]));
+        decisionTopWorkspaces = preResult.topWorkspaceIds
+          .map((id) => wsLookup.get(id))
+          .filter((w): w is WorkspaceProfile => Boolean(w));
+      } catch {
+        // 预路由失败或超时时静默降级到 Layer 2 LLM，保障主路由可用性
+      }
+    }
+
+    // Layer 1: 装配工作区画像与 Top-K 活跃状态卡（优先保留正文中明确提及及预路由命中的工作区，避免大列表截断丢单）
+    const prioritizedWorkspaces = [...signals.mentionedWorkspaces, ...decisionTopWorkspaces];
     const candidateWorkspaces = signals.explicitWorkspace
       ? [signals.explicitWorkspace]
-      : req.workspaces.slice(0, this.config.routing.maxWorkspacesInPrompt);
+      : selectCandidateWorkspaces(
+          req.workspaces,
+          prioritizedWorkspaces,
+          this.config.routing.maxWorkspacesInPrompt,
+        );
 
     const scopedSessions = signals.explicitWorkspace
       ? activeSessions.filter((s) => s.workspaceId === signals.explicitWorkspace!.id)
       : activeSessions;
 
+    const prioritizedWorkspaceIds =
+      prioritizedWorkspaces.length > 0
+        ? new Set(prioritizedWorkspaces.map((w) => w.id))
+        : undefined;
+
     const promptSessions = selectPromptSessions(
       scopedSessions,
       this.config.routing.maxSessionsPerWorkspace,
       this.config.routing.maxTotalSessionsInPrompt,
+      prioritizedWorkspaceIds,
     );
 
     // Layer 2: LLM 结构化路由决策
+    const buildSystem = this.promptHooks?.buildSystemPrompt ?? buildRoutingSystemPrompt;
+    const buildUser = this.promptHooks?.buildUserPrompt ?? buildRoutingUserPrompt;
     const rawLlm = await this.llmClient.completeJson(
-      buildRoutingSystemPrompt(),
-      buildRoutingUserPrompt({
+      buildSystem(),
+      buildUser({
         userPrompt: signals.cleanedPrompt,
         workspaces: candidateWorkspaces,
         sessions: promptSessions,

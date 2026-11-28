@@ -28,6 +28,7 @@ export function buildRoutingSystemPrompt(): string {
     '',
     '严格路由准则：',
     '- 只有当需求明显属于某个已有 Session 的延续（同一功能/Bug/重构/追问）时才选 reuse；如果是在同一项目开启全新独立主题，请选 new。',
+    '- 对于 status 为 "done" 或长期未活跃的旧 Session，不要选择 reuse；若需求明确属于该工作区，请直接选 new。',
     '- 不要把跨项目或完全不相关的话题强行塞进旧 Session。',
     '- 当多个工作区或 Session 同样合理、且缺乏足够区分信号时，务必如实将 ambiguity 设为 "high" 并填写 runnerUp，宁可触发 clarify 也不要盲猜。',
     '- 只能返回输入列表中真实存在的 workspaceId 和 sessionId，绝不编造 ID。',

@@ -1,3 +1,4 @@
+import type { SystemOneClient } from '../router/decision-client.js';
 import type { RouterLlmClient, RouterTokenUsage } from '../router/llm-client.js';
 import type { RouterDb } from './db.js';
 
@@ -27,6 +28,33 @@ export class RouterMetricsRepo {
     return () => this.listeners.delete(listener);
   }
 
+  private recordCall(
+    kind: RouterCallKind,
+    model: string,
+    failed: boolean,
+    startMs: number,
+    usage?: RouterTokenUsage,
+  ): void {
+    try {
+      this.db.prepare(`
+        INSERT INTO router_model_calls (kind, model, failed, duration_ms, input_tokens, output_tokens, total_tokens, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        kind,
+        model,
+        Number(failed),
+        Math.round(performance.now() - startMs),
+        usage?.inputTokens ?? null,
+        usage?.outputTokens ?? null,
+        usage?.totalTokens ?? null,
+        new Date().toISOString(),
+      );
+      for (const listener of this.listeners) listener();
+    } catch {
+      // Metrics must not change the result of a model call (e.g. DB closed during shutdown).
+    }
+  }
+
   track(client: RouterLlmClient, kind: RouterCallKind): RouterLlmClient {
     return {
       label: client.label,
@@ -39,24 +67,25 @@ export class RouterMetricsRepo {
           failed = false;
           return result;
         } finally {
-          try {
-            this.db.prepare(`
-              INSERT INTO router_model_calls (kind, model, failed, duration_ms, input_tokens, output_tokens, total_tokens, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            `).run(
-              kind,
-              client.label,
-              Number(failed),
-              Math.round(performance.now() - start),
-              usage?.inputTokens ?? null,
-              usage?.outputTokens ?? null,
-              usage?.totalTokens ?? null,
-              new Date().toISOString(),
-            );
-            for (const listener of this.listeners) listener();
-          } catch {
-            // Metrics must not change the result of a model call (e.g. DB closed during shutdown).
-          }
+          this.recordCall(kind, client.label, failed, start, usage);
+        }
+      },
+    };
+  }
+
+  trackDecision(client: SystemOneClient): SystemOneClient {
+    return {
+      label: client.label,
+      decide: async (payload) => {
+        const start = performance.now();
+        let usage: RouterTokenUsage | undefined;
+        let failed = true;
+        try {
+          const result = await client.decide(payload, (value) => { usage = value; });
+          failed = false;
+          return result;
+        } finally {
+          this.recordCall('routing', client.label, failed, start, usage);
         }
       },
     };

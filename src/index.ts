@@ -251,16 +251,54 @@ async function main() {
       });
     });
 
-  program
+  const wsCommand = program
     .command('workspaces')
     .alias('ws')
-    .description('查看自动发现的工作区画像')
+    .description('管理与查看已添加的工作区画像')
     .option('-r, --refresh', '强制重新扫描磁盘与 Git 状态', false)
     .action((opts: { refresh: boolean }) => {
       const rt = createRuntime();
       try {
         const list = rt.dispatcher.refreshWorkspaces(opts.refresh);
         console.log(formatWorkspaceTable(list));
+      } finally {
+        rt.db.close();
+      }
+    });
+
+  wsCommand
+    .command('add [paths...]')
+    .description('添加一个或多个本地目录为工作区（不传路径时默认当前目录）')
+    .action((paths: string[]) => {
+      const targets = paths.length > 0 ? paths : [process.cwd()];
+      const rt = createRuntime();
+      try {
+        const res = rt.dispatcher.addWorkspaces(targets);
+        for (const ws of res.added) {
+          console.log(pc.green(`+ 已添加工作区 ${pc.bold(ws.id)} (${ws.path})`));
+        }
+        for (const skippedPath of res.skipped) {
+          console.log(pc.dim(`= 已存在，已跳过: ${skippedPath}`));
+        }
+      } finally {
+        rt.db.close();
+      }
+    });
+
+  wsCommand
+    .command('remove <target>')
+    .alias('rm')
+    .description('按 ID 或路径移除工作区')
+    .action((target: string) => {
+      const rt = createRuntime();
+      try {
+        const res = rt.dispatcher.removeWorkspace(target);
+        if (!res.removed) {
+          console.error(pc.red(`未找到工作区: ${target}`));
+          process.exitCode = 1;
+          return;
+        }
+        console.log(pc.green(`- 已移除工作区 ${pc.bold(res.removed.id)} (${res.removed.path})`));
       } finally {
         rt.db.close();
       }
@@ -321,12 +359,16 @@ async function main() {
       const cfg = loadConfig(cfgPath);
       saveConfig(cfg, cfgPath);
       console.log(pc.green(`已写入配置文件: ${cfgPath}`));
-      console.log(pc.dim(`默认工作区根目录: ${cfg.workspaceRoots.join(', ')}`));
+      console.log(
+        cfg.workspaces.length > 0
+          ? pc.dim(`已配置工作区 (${cfg.workspaces.length}): ${cfg.workspaces.join(', ')}`)
+          : pc.dim('尚未配置工作区，请运行 `ra ws add <目录>` 添加（或在项目目录内运行 `ra ws add`）。'),
+      );
     });
 
   program
     .command('doctor')
-    .description('检查 pi CLI、工作区发现与 Router LLM 配置健康状态')
+    .description('检查 pi CLI、工作区配置与 Router LLM 健康状态')
     .action(async () => {
       const rt = createRuntime();
       try {
@@ -340,9 +382,13 @@ async function main() {
         console.log(
           `  pi CLI:   ${piHealth.ok ? pc.green('OK') : pc.red('FAIL')} (${piHealth.detail})`,
         );
-        console.log(`  路由模型: ${pc.cyan(rt.llmClient.label)}`);
+        console.log(`  路由模型: ${pc.cyan(rt.dispatcher.routerModelLabel)}`);
         console.log(
-          `  工作区:   ${workspaces.length > 0 ? pc.green(`${workspaces.length} 个`) : pc.yellow('0 个')} (${rt.config.workspaceRoots.join(', ')})`,
+          `  工作区:   ${
+            workspaces.length > 0
+              ? pc.green(`${workspaces.length} 个`) + ` (${rt.config.workspaces.join(', ')})`
+              : pc.yellow('0 个（请运行 `ra ws add <目录>` 添加工作区）')
+          }`,
         );
         if (resetCount > 0) {
           console.log(pc.yellow(`  已清理 ${resetCount} 个残留运行锁`));

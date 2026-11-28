@@ -138,7 +138,7 @@ export function DoctorDrawer({ open, onClose }: DoctorDrawerProps) {
               <div className="flex items-center justify-between gap-4">
                 <span className="inline-flex items-center gap-1.5 text-zinc-400">
                   <FolderTree className="h-3.5 w-3.5 text-indigo-300" />
-                  已发现工作区
+                  已选工作区
                 </span>
                 <span className="font-mono text-zinc-200">{report.workspaceCount} 个</span>
               </div>
@@ -170,7 +170,9 @@ export function DoctorDrawer({ open, onClose }: DoctorDrawerProps) {
               <div className="space-y-1 font-mono text-zinc-400">
                 <div className="truncate">配置: {report.configPath}</div>
                 <div className="truncate">状态库: {report.dbPath}</div>
-                <div className="truncate">扫描目录: {report.workspaceRoots.join(', ')}</div>
+                <div className="truncate">
+                  工作区目录: {report.workspacePaths.length > 0 ? report.workspacePaths.join(', ') : '尚未选择'}
+                </div>
               </div>
             </div>
           </>

@@ -434,6 +434,32 @@ export class RouterDesktopService {
     return list;
   }
 
+  addWorkspaces(paths: string[]): {
+    added: WorkspaceProfile[];
+    skipped: string[];
+    workspaces: WorkspaceProfile[];
+  } {
+    this.markSelfWrite();
+    const res = this.runtime.dispatcher.addWorkspaces(paths);
+    this.emit({ type: 'snapshot:sync', payload: this.getSnapshot(true) });
+    return res;
+  }
+
+  removeWorkspace(workspaceId: string): {
+    ok: boolean;
+    removedId?: string;
+    workspaces: WorkspaceProfile[];
+  } {
+    this.markSelfWrite();
+    const res = this.runtime.dispatcher.removeWorkspace(workspaceId);
+    this.emit({ type: 'snapshot:sync', payload: this.getSnapshot(true) });
+    return {
+      ok: Boolean(res.removed),
+      removedId: res.removed?.id,
+      workspaces: res.workspaces,
+    };
+  }
+
   archiveSession(sessionId: string): { ok: boolean } {
     const existing = this.runtime.sessionRepo.getById(sessionId);
     if (!existing) return { ok: false };
@@ -469,9 +495,9 @@ export class RouterDesktopService {
       configPath: this.configPath,
       dbPath: this.dbPath,
       piHealth,
-      routerModel: this.runtime.llmClient.label,
+      routerModel: this.runtime.dispatcher.routerModelLabel,
       workspaceCount: workspaces.length,
-      workspaceRoots: this.runtime.config.workspaceRoots,
+      workspacePaths: [...this.runtime.config.workspaces],
       resetLocks,
       quickLaunchShortcut: this.quickLaunchShortcut,
       detectedTerminal: detectPreferredTerminal(),
@@ -558,17 +584,32 @@ export class RouterDesktopService {
   private startExternalDbWatcher(): void {
     const dir = path.dirname(this.dbPath);
     const baseName = path.basename(this.dbPath);
+    const configDir = path.dirname(this.configPath);
+    const configBaseName = path.basename(this.configPath);
     if (!fs.existsSync(dir)) return;
+
+    let pendingConfigRefresh = false;
 
     try {
       this.dbWatcher = fs.watch(dir, (_eventType, filename) => {
         if (!filename) return;
-        if (filename !== baseName && filename !== `${baseName}-wal`) return;
+        const isDbEvent = filename === baseName || filename === `${baseName}-wal`;
+        const isConfigEvent = configDir === dir && filename === configBaseName;
+        if (!isDbEvent && !isConfigEvent) return;
         if (Date.now() < this.suppressWatchUntil) return;
 
+        if (isConfigEvent) {
+          pendingConfigRefresh = true;
+        }
         if (this.syncTimer) clearTimeout(this.syncTimer);
         this.syncTimer = setTimeout(() => {
+          const shouldRefreshConfig = pendingConfigRefresh;
+          pendingConfigRefresh = false;
           try {
+            if (shouldRefreshConfig) {
+              this.markSelfWrite();
+              this.runtime.dispatcher.refreshWorkspaces(true);
+            }
             this.emit({ type: 'snapshot:sync', payload: this.getSnapshot(true) });
           } catch {
             // 忽略短暂锁冲突

@@ -37,7 +37,7 @@ describe('JobManager concurrency & per-session FIFO queue', () => {
     const sessRepo = new SessionRepo(db);
     const auditRepo = new AuditRepo(db);
     const jobRepo = new JobRepo(db);
-    const config = AppConfigSchema.parse({ workspaceRoots: [tmp] });
+    const config = AppConfigSchema.parse({ workspaces: [wsA, wsB] });
 
     const llm: RouterLlmClient = {
       label: 'mock',

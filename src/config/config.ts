@@ -6,7 +6,7 @@ import { z } from 'zod';
 export const RouterLlmConfigSchema = z.object({
   provider: z.enum(['auto', 'openai', 'gemini', 'anthropic', 'pi']).default('auto'),
   model: z.string().min(1).optional(),
-  thinking: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
+  thinking: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).default('off'),
   baseUrl: z.string().url().optional(),
   timeoutMs: z.number().int().positive().default(30_000),
 });
@@ -30,23 +30,20 @@ export const RoutingPolicySchema = z.object({
   staleSessionDays: z.number().positive().default(7),
 });
 
+export const DecisionPreRouterConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  model: z.string().min(1).default('decision-model-preview'),
+  baseUrl: z.string().url().optional(),
+  timeoutMs: z.number().int().positive().default(5_000),
+  topKWorkspacesForFallback: z.number().int().positive().default(5),
+});
+
 export const AppConfigSchema = z.object({
-  workspaceRoots: z.array(z.string().min(1)).default(() => [
-    path.join(os.homedir(), 'Desktop', 'ai-tools'),
-  ]),
-  extraWorkspaces: z.array(z.string().min(1)).default([]),
-  ignoreDirs: z.array(z.string().min(1)).default([
-    'node_modules',
-    '.git',
-    'dist',
-    'build',
-    '.next',
-    '.venv',
-    '__pycache__',
-  ]),
+  workspaces: z.array(z.string().min(1)).default([]),
   routerLlm: RouterLlmConfigSchema.default({}),
   pi: PiConfigSchema.default({}),
   routing: RoutingPolicySchema.default({}),
+  decisionPreRouter: DecisionPreRouterConfigSchema.default({}),
 });
 
 export type AppConfig = z.infer<typeof AppConfigSchema>;
@@ -71,6 +68,23 @@ export function expandHome(inputPath: string): string {
   return inputPath;
 }
 
+export function normalizeWorkspacePath(inputPath: string): string {
+  return path.resolve(expandHome(inputPath.trim()));
+}
+
+function dedupePaths(paths: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const p of paths) {
+    const normalized = normalizeWorkspacePath(p);
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+}
+
 export function loadConfig(configPath = getConfigPath()): AppConfig {
   let raw: unknown = {};
 
@@ -82,6 +96,14 @@ export function loadConfig(configPath = getConfigPath()): AppConfig {
       throw new Error(
         `配置文件 JSON 解析失败 (${configPath}): ${err instanceof Error ? err.message : String(err)}`,
       );
+    }
+  }
+
+  // 兼容旧配置：若尚未设置 workspaces，仅迁移手动指定的 extraWorkspaces（不迁移自动扫描的 workspaceRoots）
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const record = raw as Record<string, unknown>;
+    if (record.workspaces === undefined && Array.isArray(record.extraWorkspaces)) {
+      raw = { ...record, workspaces: record.extraWorkspaces };
     }
   }
 
@@ -105,17 +127,37 @@ export function loadConfig(configPath = getConfigPath()): AppConfig {
   if (process.env.ROUTER_LLM_MODEL) {
     config.routerLlm.model = process.env.ROUTER_LLM_MODEL;
   }
+  if (process.env.ROUTER_LLM_THINKING) {
+    const thinkingCheck = RouterLlmConfigSchema.shape.thinking.safeParse(
+      process.env.ROUTER_LLM_THINKING,
+    );
+    if (!thinkingCheck.success) {
+      throw new Error(`无效的环境变量 ROUTER_LLM_THINKING: ${process.env.ROUTER_LLM_THINKING}`);
+    }
+    config.routerLlm.thinking = thinkingCheck.data;
+  }
   if (process.env.ROUTER_LLM_BASE_URL) {
     config.routerLlm.baseUrl = process.env.ROUTER_LLM_BASE_URL;
   }
-  if (process.env.ROUTER_WORKSPACE_ROOTS) {
-    config.workspaceRoots = process.env.ROUTER_WORKSPACE_ROOTS.split(path.delimiter)
+  if (process.env.ROUTER_DECISION_PRE_ROUTER) {
+    const rawFlag = process.env.ROUTER_DECISION_PRE_ROUTER.trim().toLowerCase();
+    if (rawFlag === 'false' || rawFlag === '0' || rawFlag === 'off') {
+      config.decisionPreRouter.enabled = false;
+    } else if (rawFlag === 'true' || rawFlag === '1' || rawFlag === 'on') {
+      config.decisionPreRouter.enabled = true;
+    } else {
+      throw new Error(
+        `无效的环境变量 ROUTER_DECISION_PRE_ROUTER: ${process.env.ROUTER_DECISION_PRE_ROUTER}`,
+      );
+    }
+  }
+  if (process.env.ROUTER_WORKSPACES) {
+    config.workspaces = process.env.ROUTER_WORKSPACES.split(path.delimiter)
       .map((s) => s.trim())
       .filter(Boolean);
   }
 
-  config.workspaceRoots = config.workspaceRoots.map(expandHome);
-  config.extraWorkspaces = config.extraWorkspaces.map(expandHome);
+  config.workspaces = dedupePaths(config.workspaces);
   if (config.pi.sessionDir) {
     config.pi.sessionDir = expandHome(config.pi.sessionDir);
   }
@@ -124,7 +166,11 @@ export function loadConfig(configPath = getConfigPath()): AppConfig {
 }
 
 export function saveConfig(config: AppConfig, configPath = getConfigPath()): void {
-  const validated = AppConfigSchema.parse(config);
+  const normalizedConfig: AppConfig = {
+    ...config,
+    workspaces: dedupePaths(config.workspaces),
+  };
+  const validated = AppConfigSchema.parse(normalizedConfig);
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   fs.writeFileSync(configPath, `${JSON.stringify(validated, null, 2)}\n`, 'utf-8');
 }
