@@ -43,13 +43,23 @@ export function CommandComposer({
   useEffect(() => {
     if (externalDraft) {
       setText((prev) => {
-        const next = prev.trim() ? `${externalDraft} ${prev}` : `${externalDraft} `;
+        const trimmedDraft = externalDraft.trim();
+        const isFullExample = trimmedDraft.includes(' ');
+        const next = prev.trim()
+          ? isFullExample
+            ? `${prev.trimEnd()}\n${trimmedDraft}`
+            : `${trimmedDraft} ${prev}`
+          : isFullExample
+            ? trimmedDraft
+            : `${trimmedDraft} `;
         setCaret(next.length);
         return next;
       });
       setDismissed(true);
       onConsumeExternalDraft?.();
-      textareaRef.current?.focus();
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
     }
   }, [externalDraft, onConsumeExternalDraft]);
 
@@ -123,7 +133,7 @@ export function CommandComposer({
   };
 
   return (
-    <div className="shrink-0 border-t border-white/[0.07] bg-black/30 px-5 py-3.5 backdrop-blur-xl">
+    <div className="shrink-0 border-t border-white/[0.07] bg-black/30 px-5 py-2.5 backdrop-blur-xl">
       <div className="relative mx-auto max-w-4xl">
         {/* Dry-Run 演练结果浮卡 */}
         <AnimatePresence>
@@ -216,7 +226,7 @@ export function CommandComposer({
         >
           <textarea
             ref={textareaRef}
-            rows={2}
+            rows={1}
             value={text}
             onChange={(e) => {
               setText(e.target.value);
@@ -234,10 +244,10 @@ export function CommandComposer({
             }}
             onKeyDown={handleKeyDown}
             placeholder="输入自然语言需求，支持 @项目名 · / 或 # 选会话与新建（后台真并行，可连续派发）..."
-            className="ra-scroll max-h-36 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[13.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+            className="ra-scroll ra-composer-input resize-none bg-transparent px-4 pt-2.5 pb-1.5 text-[13.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
           />
 
-          <div className="flex items-center justify-between border-t border-white/[0.06] px-3 py-2">
+          <div className="flex items-center justify-between border-t border-white/[0.06] px-3 py-1.5">
             <div className="flex items-center gap-2 text-[11px] text-zinc-500">
               <button
                 type="button"

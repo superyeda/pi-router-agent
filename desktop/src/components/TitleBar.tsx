@@ -8,13 +8,15 @@ import {
   Stethoscope,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import type { JobManagerStats } from '../../shared/ipc-types.js';
+import type { JobManagerStats, RouterMetricsRow } from '../../shared/ipc-types.js';
 import type { MainView } from '../store/useRouterStore.js';
+import { RouterMetrics } from './RouterMetrics.js';
 
 interface TitleBarProps {
   activeView: MainView;
   onChangeView: (view: MainView) => void;
   stats: JobManagerStats;
+  routerMetrics: RouterMetricsRow[];
   routingInFlight: number;
   pendingClarifyCount: number;
   hasSelectedSession: boolean;
@@ -34,6 +36,7 @@ export function TitleBar({
   activeView,
   onChangeView,
   stats,
+  routerMetrics,
   routingInFlight,
   pendingClarifyCount,
   hasSelectedSession,
@@ -129,6 +132,8 @@ export function TitleBar({
             </span>
           )}
         </div>
+
+        <RouterMetrics rows={routerMetrics} />
 
         <button
           type="button"

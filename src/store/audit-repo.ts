@@ -1,5 +1,7 @@
 import type { RouterDb } from './db.js';
 
+export type RoutingLogSource = 'explicit' | 'decision' | 'llm';
+
 export interface RoutingLogRecord {
   id: number;
   prompt: string;
@@ -14,6 +16,7 @@ export interface RoutingLogRecord {
   correctedAction: string | null;
   correctedSessionId: string | null;
   latencyMs: number;
+  source: RoutingLogSource | null;
   createdAt: string;
 }
 
@@ -31,7 +34,15 @@ interface RoutingLogRow {
   corrected_action: string | null;
   corrected_session_id: string | null;
   latency_ms: number;
+  source?: string;
   created_at: string;
+}
+
+function normalizeSource(raw?: string): RoutingLogSource | null {
+  if (raw === 'explicit' || raw === 'decision' || raw === 'llm') {
+    return raw;
+  }
+  return null;
 }
 
 function mapRow(row: RoutingLogRow): RoutingLogRecord {
@@ -49,6 +60,7 @@ function mapRow(row: RoutingLogRow): RoutingLogRecord {
     correctedAction: row.corrected_action,
     correctedSessionId: row.corrected_session_id,
     latencyMs: Number(row.latency_ms),
+    source: normalizeSource(row.source),
     createdAt: row.created_at,
   };
 }
@@ -62,6 +74,7 @@ export interface CreateRoutingLogInput {
   reason: string;
   clarified: boolean;
   latencyMs: number;
+  source?: RoutingLogSource | null;
 }
 
 export class AuditRepo {
@@ -73,8 +86,8 @@ export class AuditRepo {
       .prepare(`
         INSERT INTO routing_logs (
           prompt, workspace_id, action, session_id, confidence, reason,
-          clarified, latency_ms, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          clarified, latency_ms, source, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         input.prompt,
@@ -85,6 +98,7 @@ export class AuditRepo {
         input.reason,
         input.clarified ? 1 : 0,
         input.latencyMs,
+        input.source ?? '',
         now,
       );
 

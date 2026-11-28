@@ -413,3 +413,31 @@ dialog.ra-dialog[open]::backdrop {
     transition-duration: 0.08s;
   }
 }
+
+/* 顶栏 Popover 视口自适应定位（渐进增强：Anchor Positioning + 传统 fixed 兜底） */
+@supports (position-area: block-end) {
+  [popover].ra-popover-panel {
+    inset: auto;
+    margin: 0;
+    margin-block-start: 6px;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  [popover].ra-popover-panel {
+    position: fixed;
+    inset: 52px 16px auto auto;
+    margin: 0;
+  }
+}
+
+/* 底部输入框随内容自动伸缩（默认单行紧凑，换行自动增高） */
+.ra-composer-input {
+  field-sizing: content;
+  width: 100%;
+  height: auto;
+  min-block-size: 2.25rem;
+  max-block-size: 9rem;
+}

@@ -252,7 +252,7 @@ export class RouterDesktopService {
       limit: 100,
     });
     const jobs = this.runtime.jobRepo.listRecent(60);
-    const auditLogs = this.runtime.auditRepo.listRecent(30);
+    const auditLogs = this.runtime.auditRepo.listRecent(80);
 
     const liveJobsRecord: Record<string, LiveJobState> = {};
     for (const [id, state] of this.liveJobs.entries()) {
