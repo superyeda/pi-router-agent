@@ -6,7 +6,7 @@ import './styles/globals.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ErrorBoundary title="Router-Agent 指挥台渲染异常">
+    <ErrorBoundary title="RouterAgent 指挥台渲染异常">
       <App />
     </ErrorBoundary>
   </StrictMode>,

@@ -1,12 +1,12 @@
 appId: com.routeragent.desktop
-productName: Router-Agent
+productName: RouterAgent
 directories:
   output: dist-mac
 files:
   - out/**/*
   - package.json
 mac:
-  icon: build/icon.png
+  icon: build/icon.icns
   category: public.app-category.developer-tools
   target:
     - dir

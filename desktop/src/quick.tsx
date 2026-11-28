@@ -6,7 +6,7 @@ import './styles/globals.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ErrorBoundary title="Router-Agent 快捷输入框异常">
+    <ErrorBoundary title="RouterAgent 快捷输入框异常">
       <QuickLaunchApp />
     </ErrorBoundary>
   </StrictMode>,

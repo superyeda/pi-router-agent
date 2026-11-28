@@ -11,7 +11,7 @@
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
-    "pack:mac": "electron-vite build && electron-builder --mac --dir && codesign --force --deep --sign - dist-mac/mac*/Router-Agent.app"
+    "pack:mac": "electron-vite build && electron-builder --mac --dir && codesign --force --deep --sign - dist-mac/mac*/RouterAgent.app"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

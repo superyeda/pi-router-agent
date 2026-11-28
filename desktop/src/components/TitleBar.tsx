@@ -50,7 +50,7 @@ export function TitleBar({
           <Layers className="h-3.5 w-3.5 text-white" />
         </div>
         <span className="text-[13px] font-semibold tracking-tight text-zinc-100">
-          Router-Agent
+          RouterAgent
         </span>
         <span className="hidden rounded-md border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 sm:inline-block">
           ⌘⇧R 快搜

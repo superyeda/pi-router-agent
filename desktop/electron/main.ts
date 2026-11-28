@@ -79,7 +79,7 @@ function updateTrayDisplay(): void {
       ? `运行中 ${runningCount} · 排队 ${queuedCount} · 已完成 ${stats.completedCount}`
       : `就绪 · 已完成 ${stats.completedCount} 项任务`;
 
-  tray.setToolTip(`Router-Agent — ${statusLine}`);
+  tray.setToolTip(`RouterAgent — ${statusLine}`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: statusLine, enabled: false },
@@ -114,7 +114,7 @@ function updateTrayDisplay(): void {
       },
       { type: 'separator' },
       {
-        label: '退出 Router-Agent',
+        label: '退出 RouterAgent',
         accelerator: 'Command+Q',
         click: () => {
           isQuitting = true;
@@ -142,7 +142,7 @@ function createMainWindow(): BrowserWindow {
     minWidth: 940,
     minHeight: 620,
     show: false,
-    title: 'Router-Agent',
+    title: 'RouterAgent',
     backgroundColor: '#00000000',
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 16, y: 15 },
@@ -174,11 +174,11 @@ function createMainWindow(): BrowserWindow {
   win.once('closed', () => clearTimeout(showFallbackTimer));
 
   win.webContents.on('did-fail-load', (_evt, errorCode, errorDescription, validatedURL) => {
-    console.error(`Router-Agent main window failed to load (${errorCode}): ${errorDescription} [${validatedURL}]`);
+    console.error(`RouterAgent main window failed to load (${errorCode}): ${errorDescription} [${validatedURL}]`);
     ensureShown();
   });
   win.webContents.on('render-process-gone', (_evt, details) => {
-    console.error('Router-Agent renderer process gone:', details.reason, details.exitCode);
+    console.error('RouterAgent renderer process gone:', details.reason, details.exitCode);
   });
 
   win.on('focus', clearUnreadCompletions);
@@ -315,6 +315,13 @@ function setupTray(): void {
 
 if (gotSingleInstanceLock) {
   app.whenReady().then(() => {
+    app.setName('RouterAgent');
+    if (!app.isPackaged && process.platform === 'darwin') {
+      const dockIcon = nativeImage.createFromPath(path.join(app.getAppPath(), 'build/icon.png'));
+      if (!dockIcon.isEmpty()) {
+        app.dock?.setIcon(dockIcon);
+      }
+    }
     hydrateMacOsPath();
 
     const runtime = createRuntime();
@@ -356,7 +363,7 @@ if (gotSingleInstanceLock) {
             notif.on('close', release);
             notif.on('failed', (_event, error) => {
               release();
-              console.warn('Router-Agent notification failed:', error);
+              console.warn('RouterAgent notification failed:', error);
               if (!mainFocused) shell.beep();
             });
             notif.on('click', () => {
@@ -367,7 +374,7 @@ if (gotSingleInstanceLock) {
             if (notifications.size > 20) notifications.delete(notifications.values().next().value!);
             notif.show();
           } catch (error) {
-            console.warn('Router-Agent notification failed:', error);
+            console.warn('RouterAgent notification failed:', error);
             if (!mainFocused) shell.beep();
           }
         },
@@ -395,8 +402,8 @@ if (gotSingleInstanceLock) {
     });
   }).catch((err: unknown) => {
     const message = err instanceof Error ? err.stack || err.message : String(err);
-    console.error('Router-Agent startup failed:', message);
-    dialog.showErrorBox('Router-Agent 启动失败', message);
+    console.error('RouterAgent startup failed:', message);
+    dialog.showErrorBox('RouterAgent 启动失败', message);
     app.quit();
   });
 }

@@ -70,7 +70,7 @@ export function WorkspaceGrid({
             </div>
             <p className="text-sm font-medium text-zinc-200">尚未添加任何工作区</p>
             <p className="mt-1 max-w-md text-xs leading-relaxed text-zinc-400">
-              选择一个或多个本地代码目录后，Router-Agent 会自动提取技术栈、README 摘要与近期 Git 变更用于智能路由。
+              选择一个或多个本地代码目录后，RouterAgent 会自动提取技术栈、README 摘要与近期 Git 变更用于智能路由。
             </p>
             <button
               type="button"

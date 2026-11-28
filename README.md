@@ -125,7 +125,7 @@ ra doctor
 ```bash
 # 打包本地 macOS 应用并直接打开（自动完成本地 ad-hoc 签名）
 pnpm desktop:pack
-open desktop/dist-mac/mac-arm64/Router-Agent.app
+open desktop/dist-mac/mac-arm64/RouterAgent.app
 
 # 或以开发热更新模式启动
 pnpm desktop:dev
@@ -138,7 +138,7 @@ pnpm desktop:dev
 4. 回车派发后自动收起；后台任务完成时通过 **Toast / 菜单栏 `✓` / Dock 角标与弹跳 / 系统通知** 提醒，点击直达会话查看工具时间线与 Markdown 回复。
 5. 需要深度交互时，点「终端接管」直接切入原生 `pi` TUI。
 
-> 若未看到 macOS 系统横幅，请检查「系统设置 → 通知 → Router-Agent」及是否开启专注模式。
+> 若未看到 macOS 系统横幅，请检查「系统设置 → 通知 → RouterAgent」及是否开启专注模式。
 
 ### 方式二：命令行 CLI（`ra`）
 
