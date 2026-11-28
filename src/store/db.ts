@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS routing_logs (
   corrected_action TEXT,
   corrected_session_id TEXT,
   latency_ms INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
 
@@ -100,7 +101,19 @@ export function openDatabase(dbPath = getDbPath()): RouterDb {
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA_SQL);
   ensureRouterMetricsColumns(db);
+  ensureRoutingLogsColumns(db);
   return db;
+}
+
+function ensureRoutingLogsColumns(db: RouterDb): void {
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(routing_logs)').all() as Array<{ name: string }>).map(
+      (col) => col.name,
+    ),
+  );
+  if (!columns.has('source')) {
+    db.exec("ALTER TABLE routing_logs ADD COLUMN source TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 function ensureRouterMetricsColumns(db: RouterDb): void {

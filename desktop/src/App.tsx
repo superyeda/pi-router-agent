@@ -7,7 +7,6 @@ import { CommandComposer } from './components/CommandComposer.js';
 import { DoctorDrawer } from './components/DoctorDrawer.js';
 import { FixModal } from './components/FixModal.js';
 import { MissionFeed } from './components/MissionFeed.js';
-import { RouterMetrics } from './components/RouterMetrics.js';
 import { SessionDetail } from './components/SessionDetail.js';
 import { Sidebar } from './components/Sidebar.js';
 import { TitleBar } from './components/TitleBar.js';
@@ -87,6 +86,7 @@ export function App() {
           activeView={activeView}
           onChangeView={setActiveView}
           stats={state.stats}
+          routerMetrics={state.routerMetrics}
           routingInFlight={state.routingInFlight}
           pendingClarifyCount={state.pendingClarifications.length}
           hasSelectedSession={Boolean(selectedSession)}
@@ -114,19 +114,21 @@ export function App() {
           />
 
           <main className="flex min-w-0 flex-1 flex-col">
-            <RouterMetrics rows={state.routerMetrics} />
             {activeView === 'feed' && (
               <MissionFeed
                 jobs={state.jobs}
+                workspaces={state.workspaces}
                 sessions={state.sessions}
                 auditLogs={state.auditLogs}
                 liveJobs={state.liveJobs}
                 routingByJobId={state.routingByJobId}
                 recentlyCompletedJobIds={state.recentlyCompletedJobIds}
                 selectedWorkspaceId={selectedWorkspaceId}
+                onClearWorkspaceFilter={() => setSelectedWorkspaceId(null)}
                 onOpenSession={openSession}
                 onFixJob={(job) => setFixingJob(job)}
                 onAttachSession={(id) => void attachSession(id)}
+                onQuickPrompt={(draft) => setDraftPrefix(draft)}
               />
             )}
 

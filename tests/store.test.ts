@@ -145,7 +145,9 @@ describe('config & store layer', () => {
       reason: '最近活跃',
       clarified: false,
       latencyMs: 420,
+      source: 'decision',
     });
+    expect(log.source).toBe('decision');
     auditRepo.markFixed(log.id, {
       workspaceId: 'api-console',
       action: 'new',
@@ -154,6 +156,7 @@ describe('config & store layer', () => {
     const latestLog = auditRepo.getLatest();
     expect(latestLog?.fixed).toBe(true);
     expect(latestLog?.correctedAction).toBe('new');
+    expect(latestLog?.source).toBe('decision');
 
     // JobRepo 按 sessionId 顺序查询
     const jobRepo = new JobRepo(db);

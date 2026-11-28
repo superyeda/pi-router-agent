@@ -357,6 +357,7 @@ export class RouterDispatcher {
       reason: plan.decision.reason,
       clarified: plan.clarified,
       latencyMs: plan.latencyMs,
+      source: plan.decision.source,
     });
 
     try {
