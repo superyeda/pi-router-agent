@@ -10,6 +10,10 @@ import { getConfigPath, getDbPath, loadConfig } from './config/config.js';
 import { getEnvFilePath } from './config/env-store.js';
 import { discoverGitReposInDir } from './discovery/workspace-scanner.js';
 import {
+  createDecisionClientFromConfig,
+  probeDecisionClient,
+} from './router/decision-client.js';
+import {
   createRouterLlmClient,
   describeRouterLlmResolution,
   probeRouterLlm,
@@ -462,6 +466,19 @@ async function main() {
           console.log(
             `  连通探测: ${probe.ok ? pc.green('OK') : pc.red('FAIL')} (${probe.detail})`,
           );
+          if (cfg.decisionPreRouter.enabled) {
+            const decClient = createDecisionClientFromConfig(cfg);
+            if (!decClient) {
+              console.log(
+                `  决策探测: ${pc.yellow('SKIP')} (已开启 Layer 0.5，但缺少可用的 SystemOne 端点或 API Key)`,
+              );
+            } else {
+              const decProbe = await probeDecisionClient(decClient, cfg.decisionPreRouter.model);
+              console.log(
+                `  决策探测: ${decProbe.ok ? pc.green('OK') : pc.red('FAIL')} (${decProbe.label} · ${decProbe.detail})`,
+              );
+            }
+          }
         }
         console.log(
           `  工作区:   ${

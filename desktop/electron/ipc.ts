@@ -112,6 +112,16 @@ const TestConnectionSchema = z
   })
   .optional();
 
+const TestDecisionConnectionSchema = z
+  .object({
+    model: z.string().optional(),
+    baseUrl: z.string().optional(),
+    routerBaseUrl: z.string().optional(),
+    apiKey: z.string().optional(),
+    secretKeyName: z.string().optional(),
+  })
+  .optional();
+
 export interface WindowControllers {
   openMainWindow: (focusSessionId?: string) => void;
   hideQuickWindow: () => void;
@@ -228,6 +238,11 @@ export function registerIpcHandlers(
   ipcMain.handle('ra:testRouterConnection', (_evt, raw?: unknown) => {
     const req = TestConnectionSchema.parse(raw);
     return service.testRouterConnection(req);
+  });
+
+  ipcMain.handle('ra:testDecisionConnection', (_evt, raw?: unknown) => {
+    const req = TestDecisionConnectionSchema.parse(raw);
+    return service.testDecisionConnection(req);
   });
 
   ipcMain.handle('ra:openMainWindow', (_evt, focusSessionId?: unknown) => {

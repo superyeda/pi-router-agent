@@ -150,9 +150,11 @@ export function SettingsModal({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [testingDecision, setTestingDecision] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
+  const [decisionTestResult, setDecisionTestResult] = useState<TestConnectionResult | null>(null);
 
   const [snap, setSnap] = useState<SettingsSnapshot | null>(null);
 
@@ -220,6 +222,7 @@ export function SettingsModal({
     setPreRouterBaseUrl(data.decisionPreRouter.baseUrl);
     setShortcut(data.desktop.quickLaunchShortcut);
     setTestResult(null);
+    setDecisionTestResult(null);
   }, []);
 
   const loadSettings = useCallback(async () => {
@@ -283,6 +286,30 @@ export function SettingsModal({
       });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleTestDecisionConnection = async () => {
+    setTestingDecision(true);
+    setDecisionTestResult(null);
+    try {
+      const res = await window.routerDesktop.testDecisionConnection({
+        model: preRouterModel,
+        baseUrl: preRouterBaseUrl,
+        routerBaseUrl,
+        apiKey: apiKeyInput.trim() || undefined,
+        secretKeyName: activeSecretKeyName,
+      });
+      setDecisionTestResult(res);
+    } catch (err) {
+      setDecisionTestResult({
+        ok: false,
+        latencyMs: 0,
+        label: preRouterModel || 'decision-model-preview',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTestingDecision(false);
     }
   };
 
@@ -806,9 +833,38 @@ export function SettingsModal({
                         <input
                           value={preRouterBaseUrl}
                           onChange={(e) => setPreRouterBaseUrl(e.target.value)}
-                          placeholder="SystemOne Base URL（可选）"
+                          placeholder="SystemOne Base URL（留空继承上方）"
                           className="rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-zinc-100"
                         />
+                      </div>
+                      <div className="flex items-center justify-between pt-0.5">
+                        <button
+                          type="button"
+                          disabled={testingDecision}
+                          onClick={() => void handleTestDecisionConnection()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/30 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-50"
+                        >
+                          {testingDecision ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-3 w-3" />
+                          )}
+                          测试决策模型连接
+                        </button>
+                        {decisionTestResult && (
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] ${
+                              decisionTestResult.ok ? 'text-emerald-300' : 'text-rose-300'
+                            }`}
+                          >
+                            {decisionTestResult.ok ? (
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            ) : (
+                              <XCircle className="h-3.5 w-3.5" />
+                            )}
+                            {decisionTestResult.detail}
+                          </span>
+                        )}
                       </div>
                     </div>
                   )}

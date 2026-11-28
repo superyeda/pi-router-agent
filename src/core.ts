@@ -79,6 +79,7 @@ export {
   evaluateWithDecisionModel,
   isDashScopeEndpoint,
   normalizeSystemOneUrl,
+  probeDecisionClient,
   readPiAliyunCredentials,
   type SystemOneClient,
   type SystemOneRequest,

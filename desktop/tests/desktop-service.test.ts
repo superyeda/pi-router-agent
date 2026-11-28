@@ -16,7 +16,7 @@ import {
   SessionRepo,
   WorkspaceRepo,
 } from 'pi-router-agent/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RouterDesktopService } from '../electron/desktop-service.js';
 import type { DesktopEvent } from '../shared/ipc-types.js';
 
@@ -326,6 +326,38 @@ describe('RouterDesktopService', () => {
     fs.mkdirSync(path.join(scanParent, 'repo-one', '.git'), { recursive: true });
     const candidates = service.scanWorkspaceDir(scanParent);
     expect(candidates.map((c) => c.name)).toEqual(['repo-one']);
+
+    // 未配置 SystemOne 端点/Key 时给出明确提示
+    const missingRes = await service.testDecisionConnection({
+      model: 'decision-model',
+      baseUrl: '',
+      routerBaseUrl: '',
+    });
+    expect(missingRes.ok).toBe(false);
+    expect(missingRes.detail).toContain('SystemOne');
+
+    // 传入临时端点与 Key 进行探活（不污染外部环境变量）
+    const fetchSpy = vi.fn(async () =>
+      Response.json({
+        model: 'decision-model',
+        latency_ms: 55,
+        answers: { is_ambiguous: { type: 'noul', noul: 0.02 } },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const okRes = await service.testDecisionConnection({
+        model: 'decision-model',
+        baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        apiKey: 'sk-temp-decision-test',
+        secretKeyName: 'DASHSCOPE_API_KEY',
+      });
+      expect(okRes.ok).toBe(true);
+      expect(okRes.detail).toContain('服务端 55ms');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
 
     service.dispose();
   });

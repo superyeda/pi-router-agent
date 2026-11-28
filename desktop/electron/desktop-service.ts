@@ -5,6 +5,7 @@ import {
   type AgentAdapterName,
   type AppConfig,
   buildPiAttachArgs,
+  createDecisionClientFromConfig,
   createRouterLlmClient,
   describeRouterLlmResolution,
   detectInstalledAgents,
@@ -17,6 +18,7 @@ import {
   KNOWN_SECRET_ENV_KEYS,
   loadConfig,
   type PlannedDispatch,
+  probeDecisionClient,
   probeRouterLlm,
   readSecretEnvStatus,
   type RoutingCandidate,
@@ -42,6 +44,7 @@ import type {
   SubmitPromptResponse,
   TestConnectionRequest,
   TestConnectionResult,
+  TestDecisionConnectionRequest,
   ToolStep,
 } from '../shared/ipc-types.js';
 import { readAndParseJobLog } from './log-parser.js';
@@ -723,6 +726,63 @@ export class RouterDesktopService {
     }
   }
 
+  async testDecisionConnection(
+    req?: TestDecisionConnectionRequest,
+  ): Promise<TestConnectionResult> {
+    const tempCfg: AppConfig = structuredClone(this.runtime.config);
+    tempCfg.decisionPreRouter.enabled = true;
+    if (req?.model !== undefined && req.model.trim()) {
+      tempCfg.decisionPreRouter.model = req.model.trim();
+    }
+    if (req?.baseUrl !== undefined) {
+      tempCfg.decisionPreRouter.baseUrl = req.baseUrl.trim() || undefined;
+    }
+    if (req?.routerBaseUrl !== undefined) {
+      tempCfg.routerLlm.baseUrl = req.routerBaseUrl.trim() || undefined;
+    }
+
+    const secretKey = req?.secretKeyName?.trim() || 'DASHSCOPE_API_KEY';
+    const hasTempKey = Boolean(req?.apiKey?.trim());
+    const prevPrimary = process.env[secretKey];
+    const prevRouterKey = process.env.ROUTER_LLM_API_KEY;
+
+    try {
+      if (hasTempKey) {
+        const cleanKey = req!.apiKey!.trim();
+        process.env[secretKey] = cleanKey;
+        if (secretKey !== 'DASHSCOPE_API_KEY' && secretKey !== 'ROUTER_LLM_API_KEY') {
+          process.env.ROUTER_LLM_API_KEY = cleanKey;
+        }
+      }
+      const client = createDecisionClientFromConfig(tempCfg);
+      if (!client) {
+        return {
+          ok: false,
+          latencyMs: 0,
+          label: `systemone:${tempCfg.decisionPreRouter.model}`,
+          detail: '未找到可用的 SystemOne 端点或 API Key（请填写支持 /systemone 的 Base URL 与 Key）',
+        };
+      }
+      return await probeDecisionClient(client, tempCfg.decisionPreRouter.model);
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: 0,
+        label: `systemone:${tempCfg.decisionPreRouter.model}`,
+        detail: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      if (hasTempKey) {
+        if (prevPrimary === undefined) delete process.env[secretKey];
+        else process.env[secretKey] = prevPrimary;
+        if (secretKey !== 'DASHSCOPE_API_KEY' && secretKey !== 'ROUTER_LLM_API_KEY') {
+          if (prevRouterKey === undefined) delete process.env.ROUTER_LLM_API_KEY;
+          else process.env.ROUTER_LLM_API_KEY = prevRouterKey;
+        }
+      }
+    }
+  }
+
   async runDoctor(options?: { probe?: boolean }): Promise<DoctorReport> {
     const cfg = this.runtime.config;
     const piAdapter = this.runtime.adapters?.get('pi') ?? this.runtime.adapter;
@@ -738,6 +798,10 @@ export class RouterDesktopService {
     const llmProbe = options?.probe
       ? await probeRouterLlm(createRouterLlmClient(cfg))
       : undefined;
+    const decisionProbe =
+      options?.probe && cfg.decisionPreRouter.enabled
+        ? await this.testDecisionConnection()
+        : undefined;
 
     this.emit({ type: 'snapshot:sync', payload: this.getSnapshot(true) });
     return {
@@ -751,6 +815,7 @@ export class RouterDesktopService {
       routerModel: this.runtime.dispatcher.routerModelLabel,
       routerResolution,
       llmProbe,
+      decisionProbe,
       workspaceCount: workspaces.length,
       workspacePaths: [...cfg.workspaces],
       resetLocks,

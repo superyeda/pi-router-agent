@@ -12,6 +12,7 @@ import {
   saveSecretEnvVars,
 } from '../src/config/env-store.js';
 import { discoverGitReposInDir } from '../src/discovery/workspace-scanner.js';
+import { createDecisionClientFromConfig, probeDecisionClient } from '../src/router/decision-client.js';
 import { createRouterLlmClient, describeRouterLlmResolution } from '../src/router/llm-client.js';
 import { AuditRepo } from '../src/store/audit-repo.js';
 import { openDatabase } from '../src/store/db.js';
@@ -231,5 +232,40 @@ describe('Universal Config, EnvStore, Workspace Scan & Hot Reload', () => {
     );
     expect(dispatcher.routerModelLabel).toBe('ollama:qwen3:8b');
     db.close();
+  });
+
+  it('probes SystemOne decision client connectivity (success and HTTP error)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn()
+        .mockResolvedValueOnce(
+          Response.json({
+            model: 'decision-model',
+            latency_ms: 42.5,
+            answers: { is_ambiguous: { type: 'noul', noul: 0.01 } },
+          }),
+        )
+        .mockResolvedValueOnce(new Response('Not Found', { status: 404 })),
+    );
+
+    vi.stubEnv('DASHSCOPE_API_KEY', 'sk-ds-test');
+    const cfg = AppConfigSchema.parse({
+      decisionPreRouter: {
+        enabled: true,
+        model: 'decision-model',
+        baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      },
+    });
+
+    const client = createDecisionClientFromConfig(cfg)!;
+    expect(client).not.toBeNull();
+
+    const okRes = await probeDecisionClient(client, 'decision-model');
+    expect(okRes.ok).toBe(true);
+    expect(okRes.detail).toContain('服务端 42.5ms');
+
+    const failRes = await probeDecisionClient(client, 'decision-model');
+    expect(failRes.ok).toBe(false);
+    expect(failRes.detail).toContain('404');
   });
 });

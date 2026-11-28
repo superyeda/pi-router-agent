@@ -19,6 +19,7 @@ const api: RouterDesktopApi = {
   getSettings: () => ipcRenderer.invoke('ra:getSettings'),
   saveSettings: (req) => ipcRenderer.invoke('ra:saveSettings', req),
   testRouterConnection: (req) => ipcRenderer.invoke('ra:testRouterConnection', req),
+  testDecisionConnection: (req) => ipcRenderer.invoke('ra:testDecisionConnection', req),
   openMainWindow: (focusSessionId) => ipcRenderer.invoke('ra:openMainWindow', focusSessionId),
   hideQuickWindow: () => ipcRenderer.invoke('ra:hideQuickWindow'),
   resizeQuickWindow: (height) => ipcRenderer.invoke('ra:resizeQuickWindow', height),

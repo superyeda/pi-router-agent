@@ -679,3 +679,40 @@ export async function evaluateWithDecisionModel(params: {
     rawDecision,
   };
 }
+
+export async function probeDecisionClient(
+  client: SystemOneClient,
+  model?: string,
+): Promise<{ ok: boolean; latencyMs: number; label: string; detail: string }> {
+  const start = Date.now();
+  const targetModel = model?.trim() || client.label.replace(/^systemone:/, '') || 'decision-model-preview';
+  try {
+    const res = await client.decide({
+      model: targetModel,
+      state: { userPrompt: 'ping' },
+      questions: {
+        is_ambiguous: {
+          type: 'noul',
+          instructions: 'is ping ambiguous?',
+        },
+      },
+    });
+    const latencyMs = Date.now() - start;
+    const ok = Boolean(res && res.answers && typeof res.answers === 'object');
+    const serverPart = typeof res.latency_ms === 'number' ? `, 服务端 ${res.latency_ms}ms` : '';
+    return {
+      ok,
+      latencyMs,
+      label: client.label,
+      detail: ok ? `连接成功 (${latencyMs}ms${serverPart})` : '返回结构异常',
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - start;
+    return {
+      ok: false,
+      latencyMs,
+      label: client.label,
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
+}

@@ -91,7 +91,8 @@ export interface DoctorReport {
   detectedAgents: DetectedAgentInfo[];
   routerModel: string;
   routerResolution: RouterLlmResolution;
-  llmProbe?: { ok: boolean; latencyMs: number; label: string; detail: string };
+  llmProbe?: TestConnectionResult;
+  decisionProbe?: TestConnectionResult;
   workspaceCount: number;
   workspacePaths: string[];
   resetLocks: number;
@@ -171,6 +172,14 @@ export interface TestConnectionResult {
   latencyMs: number;
   label: string;
   detail: string;
+}
+
+export interface TestDecisionConnectionRequest {
+  model?: string;
+  baseUrl?: string;
+  routerBaseUrl?: string;
+  apiKey?: string;
+  secretKeyName?: string;
 }
 
 export interface ScanWorkspaceDirResult {
@@ -303,6 +312,7 @@ export interface RouterDesktopApi {
   getSettings(): Promise<SettingsSnapshot>;
   saveSettings(req: SaveSettingsRequest): Promise<SettingsSnapshot>;
   testRouterConnection(req?: TestConnectionRequest): Promise<TestConnectionResult>;
+  testDecisionConnection(req?: TestDecisionConnectionRequest): Promise<TestConnectionResult>;
   openMainWindow(focusSessionId?: string): Promise<void>;
   hideQuickWindow(): Promise<void>;
   resizeQuickWindow(height: number): Promise<void>;

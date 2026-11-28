@@ -207,14 +207,22 @@ export function DoctorDrawer({ open, onClose, onOpenSettings }: DoctorDrawerProp
                   )}
                   探测路由连通性
                 </button>
-                {report.llmProbe && (
-                  <span
-                    className={`text-[11px] ${
-                      report.llmProbe.ok ? 'text-emerald-300' : 'text-rose-300'
-                    }`}
-                  >
-                    {report.llmProbe.detail}
-                  </span>
+                {(report.llmProbe || report.decisionProbe) && (
+                  <div className="flex flex-col items-end gap-0.5 text-[11px]">
+                    {report.llmProbe && (
+                      <span className={report.llmProbe.ok ? 'text-emerald-300' : 'text-rose-300'}>
+                        主模型: {report.llmProbe.detail}
+                      </span>
+                    )}
+                    {report.decisionProbe && (
+                      <span
+                        className={report.decisionProbe.ok ? 'text-emerald-300' : 'text-rose-300'}
+                      >
+                        决策模型 ({report.decisionProbe.label.replace(/^systemone:/, '')}):{' '}
+                        {report.decisionProbe.detail}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
 
