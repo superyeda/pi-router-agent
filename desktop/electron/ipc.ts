@@ -326,6 +326,74 @@ export function registerIpcHandlers(
     };
   });
 
+  ipcMain.handle('ra:piAutocomplete', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        lines: z.array(z.string()).min(1).max(500),
+        cursorLine: z.number().int().min(0),
+        cursorCol: z.number().int().min(0),
+        force: z.boolean().optional(),
+      })
+      .parse(raw);
+    return service.piAutocomplete(req);
+  });
+
+  ipcMain.handle('ra:piApplyCompletion', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        lines: z.array(z.string()).min(1).max(500),
+        cursorLine: z.number().int().min(0),
+        cursorCol: z.number().int().min(0),
+        item: z.object({
+          value: z.string(),
+          label: z.string(),
+          description: z.string().optional(),
+        }),
+        prefix: z.string(),
+      })
+      .parse(raw);
+    return service.piApplyCompletion(req);
+  });
+
+  ipcMain.handle('ra:terminalOpen', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        cols: z.number().int().min(10).max(500),
+        rows: z.number().int().min(4).max(200),
+      })
+      .parse(raw);
+    return service.terminalOpen(req);
+  });
+
+  ipcMain.handle('ra:terminalWrite', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        data: z.string().max(100_000),
+      })
+      .parse(raw);
+    return service.terminalWrite(req);
+  });
+
+  ipcMain.handle('ra:terminalResize', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        cols: z.number().int().min(10).max(500),
+        rows: z.number().int().min(4).max(200),
+      })
+      .parse(raw);
+    return service.terminalResize(req);
+  });
+
+  ipcMain.handle('ra:terminalClose', (_evt, rawSessionId: unknown) => {
+    const sessionId = z.string().min(1).max(64).parse(rawSessionId);
+    return service.terminalClose(sessionId);
+  });
+
   ipcMain.handle('ra:piRunBash', (_evt, raw: unknown) => {
     const req = z
       .object({

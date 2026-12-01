@@ -6,6 +6,7 @@ export type {
   AgentRunResult,
   AgentStreamCallbacks,
 } from './adapters/types.js';
+export { JsonlFramer } from './adapters/jsonl-framer.js';
 export { buildPiAttachArgs, buildPiRunArgs, PiAdapter, PiStreamAccumulator } from './adapters/pi-adapter.js';
 export {
   PI_BUILTIN_RPC_COMMANDS,

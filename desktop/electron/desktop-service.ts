@@ -41,6 +41,9 @@ import type {
   LiveJobState,
   ParsedJobLog,
   PendingClarification,
+  PiApplyCompletionResult,
+  PiAutocompleteItem,
+  PiAutocompleteResult,
   PiSendInputResult,
   PiSessionSnapshot,
   ResolveClarificationRequest,
@@ -54,6 +57,7 @@ import type {
   ToolStep,
   WorkspaceFileSuggestion,
 } from '../shared/ipc-types.js';
+import { EmbeddedTerminalManager } from './embedded-terminal-manager.js';
 import { readAndParseJobLog } from './log-parser.js';
 import { PiSessionBridge } from './pi-session-bridge.js';
 import { detectPreferredTerminal, launchTerminalAttach } from './terminal-launcher.js';
@@ -102,6 +106,7 @@ export class RouterDesktopService {
   private readonly envPath: string;
   private readonly unsubscribeMetrics: () => void;
   private readonly piBridge: PiSessionBridge;
+  private readonly terminalManager: EmbeddedTerminalManager;
 
   constructor(
     private readonly runtime: RouterRuntime,
@@ -127,6 +132,7 @@ export class RouterDesktopService {
         this.emit({ type: 'snapshot:sync', payload: this.getSnapshot(true) });
       },
     );
+    this.terminalManager = new EmbeddedTerminalManager((event) => this.emit(event));
 
     this.jobManager = new JobManager(
       this.runtime.dispatcher,
@@ -614,6 +620,74 @@ export class RouterDesktopService {
     return this.piBridge.formatPickedPaths(sessionId, absPaths);
   }
 
+  piAutocomplete(req: {
+    sessionId: string;
+    lines: string[];
+    cursorLine: number;
+    cursorCol: number;
+    force?: boolean;
+  }): Promise<PiAutocompleteResult | null> {
+    return this.piBridge.getAutocompleteSuggestions(req);
+  }
+
+  piApplyCompletion(req: {
+    sessionId: string;
+    lines: string[];
+    cursorLine: number;
+    cursorCol: number;
+    item: PiAutocompleteItem;
+    prefix: string;
+  }): Promise<PiApplyCompletionResult> {
+    return this.piBridge.applyAutocompleteCompletion(req);
+  }
+
+  async terminalOpen(req: {
+    sessionId: string;
+    cols: number;
+    rows: number;
+  }): Promise<{ ok: boolean; replay?: string }> {
+    const session = this.runtime.sessionRepo.getById(req.sessionId);
+    if (!session) {
+      throw new Error(`未找到 Session: ${req.sessionId}`);
+    }
+    const ws = this.runtime.workspaceRepo.getById(session.workspaceId);
+    if (!ws) {
+      throw new Error(`找不到关联工作区: ${session.workspaceId}`);
+    }
+
+    const adapter = this.runtime.adapters?.get(session.adapter) ?? this.runtime.adapter;
+    if (session.adapter === 'pi') {
+      await this.piBridge.releaseExternalSession(session.externalSessionId);
+    }
+
+    const spec = adapter.buildAttachSpec
+      ? adapter.buildAttachSpec(ws.path, session.externalSessionId)
+      : {
+          binary: this.runtime.config.pi.binary,
+          args: buildPiAttachArgs(this.runtime.config.pi, session.externalSessionId),
+          cwd: ws.path,
+        };
+
+    return this.terminalManager.open({
+      sessionId: session.id,
+      spec,
+      cols: req.cols,
+      rows: req.rows,
+    });
+  }
+
+  terminalWrite(req: { sessionId: string; data: string }): { ok: boolean } {
+    return this.terminalManager.write(req.sessionId, req.data);
+  }
+
+  terminalResize(req: { sessionId: string; cols: number; rows: number }): { ok: boolean } {
+    return this.terminalManager.resize(req.sessionId, req.cols, req.rows);
+  }
+
+  async terminalClose(sessionId: string): Promise<{ ok: boolean }> {
+    return this.terminalManager.close(sessionId);
+  }
+
   piRunBash(req: {
     sessionId: string;
     command: string;
@@ -942,6 +1016,7 @@ export class RouterDesktopService {
   }
 
   dispose(): void {
+    void this.terminalManager.disposeAll();
     this.piBridge.dispose();
     this.unsubscribeMetrics();
     if (this.syncTimer) {

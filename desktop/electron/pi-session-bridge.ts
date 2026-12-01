@@ -20,11 +20,15 @@ import {
 } from 'pi-router-agent/core';
 import type {
   DesktopEvent,
+  PiApplyCompletionResult,
+  PiAutocompleteItem,
+  PiAutocompleteResult,
   PiLiveEvent,
   PiSendInputResult,
   PiSessionSnapshot,
   WorkspaceFileSuggestion,
 } from '../shared/ipc-types.js';
+import { PiAutocompleteBridge } from './pi-autocomplete-bridge.js';
 
 const IGNORED_FILE_DIRS = new Set([
   '.git',
@@ -77,18 +81,24 @@ interface ConnectedPiEntry {
   widgets: Record<string, { lines: string[]; placement: 'aboveEditor' | 'belowEditor' }>;
   queuedSteering: string[];
   queuedFollowUp: string[];
+  commands: PiCommandInfo[];
+  availableModels: PiModelInfo[];
+  availableThinkingLevels: string[];
   pinned: boolean;
 }
 
 export class PiSessionBridge {
   private readonly entries = new Map<string, ConnectedPiEntry>();
   private readonly fileCache = new Map<string, WorkspaceFileCacheEntry>();
+  private readonly autocompleteBridge: PiAutocompleteBridge;
 
   constructor(
     private readonly runtime: RouterRuntime,
     private readonly emitEvent: (event: DesktopEvent) => void,
     private readonly onSessionCardUpdated?: () => void,
-  ) {}
+  ) {
+    this.autocompleteBridge = new PiAutocompleteBridge(runtime.config.pi.binary);
+  }
 
   private getPiAdapter(): PiAdapter | null {
     const candidate = this.runtime.adapters?.get('pi') ?? this.runtime.adapter;
@@ -143,6 +153,9 @@ export class PiSessionBridge {
       widgets: {},
       queuedSteering: [],
       queuedFollowUp: [],
+      commands: [],
+      availableModels: [],
+      availableThinkingLevels: [],
       pinned: true,
     };
 
@@ -518,6 +531,75 @@ export class PiSessionBridge {
     return { ok: true };
   }
 
+  async getAutocompleteSuggestions(req: {
+    sessionId: string;
+    lines: string[];
+    cursorLine: number;
+    cursorCol: number;
+    force?: boolean;
+  }): Promise<PiAutocompleteResult | null> {
+    const context = await this.resolveAutocompleteContext(req.sessionId);
+    return this.autocompleteBridge.getSuggestions({
+      ...context,
+      lines: req.lines,
+      cursorLine: req.cursorLine,
+      cursorCol: req.cursorCol,
+      force: req.force,
+    });
+  }
+
+  async applyAutocompleteCompletion(req: {
+    sessionId: string;
+    lines: string[];
+    cursorLine: number;
+    cursorCol: number;
+    item: PiAutocompleteItem;
+    prefix: string;
+  }): Promise<PiApplyCompletionResult> {
+    const context = await this.resolveAutocompleteContext(req.sessionId);
+    return this.autocompleteBridge.applyCompletion({
+      ...context,
+      lines: req.lines,
+      cursorLine: req.cursorLine,
+      cursorCol: req.cursorCol,
+      item: req.item,
+      prefix: req.prefix,
+    });
+  }
+
+  private async resolveAutocompleteContext(sessionId: string): Promise<{
+    cwd: string;
+    commands: PiCommandInfo[];
+    availableModels: PiModelInfo[];
+    availableThinkingLevels: string[];
+  }> {
+    const entry = this.entries.get(sessionId);
+    if (entry && entry.client.isAlive) {
+      if (entry.commands.length === 0) {
+        entry.commands = scanLocalPiCommands(entry.cwd, { includeBuiltins: false });
+      }
+      return {
+        cwd: entry.cwd,
+        commands: entry.commands,
+        availableModels: entry.availableModels,
+        availableThinkingLevels: entry.availableThinkingLevels,
+      };
+    }
+
+    const session = this.runtime.sessionRepo.getById(sessionId);
+    if (!session) {
+      throw new Error(`未找到 Session: ${sessionId}`);
+    }
+    const ws = this.runtime.workspaceRepo.getById(session.workspaceId);
+    const cwd = ws?.path || process.cwd();
+    return {
+      cwd,
+      commands: scanLocalPiCommands(cwd, { includeBuiltins: false }),
+      availableModels: [],
+      availableThinkingLevels: ['off', 'low', 'medium', 'high'],
+    };
+  }
+
   dispose(): void {
     for (const [sid, entry] of this.entries.entries()) {
       this.cleanupEntry(sid, entry);
@@ -573,6 +655,9 @@ export class PiSessionBridge {
 
     const localCommands = scanLocalPiCommands(entry.cwd, { includeBuiltins: false });
     const commands = mergePiCommands(rpcCommands, localCommands, true);
+    entry.commands = commands;
+    entry.availableModels = availableModels;
+    entry.availableThinkingLevels = availableThinkingLevels;
 
     return {
       sessionId: entry.sessionId,

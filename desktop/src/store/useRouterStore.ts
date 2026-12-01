@@ -110,6 +110,7 @@ export function useRouterStore() {
   const [activeView, setActiveView] = useState<MainView>('feed');
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [sessionViewMode, setSessionViewMode] = useState<'chat' | 'terminal'>('chat');
 
   // 高频 text_delta 采用 requestAnimationFrame 批量合帧，保障 60/120fps 流畅度
   const deltaBufferRef = useRef<Map<string, string>>(new Map());
@@ -219,12 +220,36 @@ export function useRouterStore() {
 
   const openSession = useCallback(
     (sessionId: string) => {
+      if (selectedSessionId && selectedSessionId !== sessionId && sessionViewMode === 'terminal') {
+        void window.routerDesktop.terminalClose(selectedSessionId);
+      }
       setSelectedSessionId(sessionId);
+      setSessionViewMode('chat');
       setActiveView('session');
       void loadSessionDetail(sessionId);
     },
-    [loadSessionDetail],
+    [loadSessionDetail, selectedSessionId, sessionViewMode],
   );
+
+  const openSessionTerminal = useCallback(
+    (sessionId: string) => {
+      if (selectedSessionId && selectedSessionId !== sessionId && sessionViewMode === 'terminal') {
+        void window.routerDesktop.terminalClose(selectedSessionId);
+      }
+      setSelectedSessionId(sessionId);
+      setSessionViewMode('terminal');
+      setActiveView('session');
+      void loadSessionDetail(sessionId);
+    },
+    [loadSessionDetail, selectedSessionId, sessionViewMode],
+  );
+
+  const closeSessionTerminal = useCallback(() => {
+    if (selectedSessionId) {
+      void window.routerDesktop.terminalClose(selectedSessionId);
+    }
+    setSessionViewMode('chat');
+  }, [selectedSessionId]);
 
   useEffect(() => {
     let active = true;
@@ -614,7 +639,10 @@ export function useRouterStore() {
     selectedWorkspaceId,
     setSelectedWorkspaceId,
     selectedSessionId,
+    sessionViewMode,
     openSession,
+    openSessionTerminal,
+    closeSessionTerminal,
     submitPrompt,
     clearDryRun,
     resolveClarification,

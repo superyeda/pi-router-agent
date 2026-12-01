@@ -365,6 +365,24 @@ export interface WorkspaceFileSuggestion {
   isDirectory: boolean;
 }
 
+export interface PiAutocompleteItem {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface PiAutocompleteResult {
+  items: PiAutocompleteItem[];
+  prefix: string;
+  source: 'pi-native' | 'fallback';
+}
+
+export interface PiApplyCompletionResult {
+  lines: string[];
+  cursorLine: number;
+  cursorCol: number;
+}
+
 export type DesktopEvent =
   | { type: 'snapshot:sync'; payload: InitialSnapshot }
   | { type: 'routing:state'; payload: { inFlight: number } }
@@ -409,7 +427,9 @@ export type DesktopEvent =
     }
   | { type: 'stats:changed'; payload: JobManagerStats }
   | { type: 'ui:focus_session'; payload: { sessionId: string } }
-  | { type: 'pi:event'; payload: { sessionId: string; event: PiLiveEvent } };
+  | { type: 'pi:event'; payload: { sessionId: string; event: PiLiveEvent } }
+  | { type: 'terminal:data'; payload: { sessionId: string; data: string } }
+  | { type: 'terminal:exit'; payload: { sessionId: string; exitCode: number; error?: string } };
 
 export interface RouterDesktopApi {
   getSnapshot(includeArchived?: boolean): Promise<InitialSnapshot>;
@@ -453,6 +473,33 @@ export interface RouterDesktopApi {
     cancelled: boolean;
     files: WorkspaceFileSuggestion[];
   }>;
+  piAutocomplete(req: {
+    sessionId: string;
+    lines: string[];
+    cursorLine: number;
+    cursorCol: number;
+    force?: boolean;
+  }): Promise<PiAutocompleteResult | null>;
+  piApplyCompletion(req: {
+    sessionId: string;
+    lines: string[];
+    cursorLine: number;
+    cursorCol: number;
+    item: PiAutocompleteItem;
+    prefix: string;
+  }): Promise<PiApplyCompletionResult>;
+  terminalOpen(req: {
+    sessionId: string;
+    cols: number;
+    rows: number;
+  }): Promise<{ ok: boolean; replay?: string }>;
+  terminalWrite(req: { sessionId: string; data: string }): Promise<{ ok: boolean }>;
+  terminalResize(req: {
+    sessionId: string;
+    cols: number;
+    rows: number;
+  }): Promise<{ ok: boolean }>;
+  terminalClose(sessionId: string): Promise<{ ok: boolean }>;
   piRunBash(req: {
     sessionId: string;
     command: string;

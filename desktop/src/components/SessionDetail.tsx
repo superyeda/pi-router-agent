@@ -20,6 +20,7 @@ import type {
   WorkspaceProfile,
 } from '../../shared/ipc-types.js';
 import { formatDuration, formatRelativeTime } from '../lib/format.js';
+import { EmbeddedTerminal } from './EmbeddedTerminal.js';
 import { MarkdownView } from './MarkdownView.js';
 import { PiSessionConsole } from './PiSessionConsole.js';
 import { RoutingReceiptCard } from './RoutingReceiptCard.js';
@@ -32,7 +33,10 @@ interface SessionDetailProps {
   liveJobs: Record<string, LiveJobState>;
   parsedLogs: Record<string, ParsedJobLog>;
   routingByJobId: Record<string, JobRoutingMeta>;
+  viewMode: 'chat' | 'terminal';
   onAttach: (sessionId: string) => void;
+  onExitTerminal: () => void;
+  onOpenExternalTerminal: (sessionId: string) => void;
   onArchive: (sessionId: string) => void;
   onFixJob: (job: JobRecord) => void;
   onNotice?: (tone: 'info' | 'success' | 'error', message: string) => void;
@@ -45,7 +49,10 @@ export function SessionDetail({
   liveJobs,
   parsedLogs,
   routingByJobId,
+  viewMode,
   onAttach,
+  onExitTerminal,
+  onOpenExternalTerminal,
   onArchive,
   onFixJob,
   onNotice,
@@ -89,6 +96,19 @@ export function SessionDetail({
       <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
         请在左侧选择一个会话查看完整对话与工具执行记录。
       </div>
+    );
+  }
+
+  if (viewMode === 'terminal') {
+    return (
+      <EmbeddedTerminal
+        session={session}
+        workspace={workspace}
+        onExitTerminal={onExitTerminal}
+        onOpenExternal={onOpenExternalTerminal}
+        onArchive={onArchive}
+        onNotice={onNotice}
+      />
     );
   }
 

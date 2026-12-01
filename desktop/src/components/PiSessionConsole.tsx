@@ -31,7 +31,8 @@ import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState }
 import type {
   DesktopEvent,
   PiAgentMessage,
-  PiCommandInfo,
+  PiAutocompleteItem,
+  PiAutocompleteResult,
   PiExtensionUiRequest,
   PiExtensionUiResponse,
   PiModelInfo,
@@ -40,7 +41,6 @@ import type {
   WorkspaceFileSuggestion,
   WorkspaceProfile,
 } from '../../shared/ipc-types.js';
-import { getQuickQuery, insertQuickSuggestion, type Suggestion } from '../../shared/quick-suggestions.js';
 import { MarkdownView } from './MarkdownView.js';
 
 interface PiSessionConsoleProps {
@@ -61,12 +61,37 @@ interface StreamToolItem {
   durationMs?: number;
 }
 
-const COMMAND_SOURCE_STYLE: Record<PiCommandInfo['source'], { text: string; className: string }> = {
-  skill: { text: 'Skill', className: 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200' },
-  prompt: { text: '模板', className: 'border-amber-400/30 bg-amber-500/15 text-amber-200' },
-  extension: { text: '扩展', className: 'border-fuchsia-400/30 bg-fuchsia-500/15 text-fuchsia-200' },
-  builtin: { text: '内置', className: 'border-zinc-400/25 bg-white/[0.06] text-zinc-300' },
-};
+function offsetToLineCol(text: string, offset: number): {
+  lines: string[];
+  cursorLine: number;
+  cursorCol: number;
+} {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  const lines = text.split('\n');
+  const before = text.slice(0, clamped).split('\n');
+  const cursorLine = Math.max(0, before.length - 1);
+  const cursorCol = before[cursorLine]?.length ?? 0;
+  return { lines, cursorLine, cursorCol };
+}
+
+function lineColToOffset(lines: string[], cursorLine: number, cursorCol: number): number {
+  let offset = 0;
+  for (let i = 0; i < cursorLine && i < lines.length; i += 1) {
+    offset += lines[i]!.length + 1;
+  }
+  const targetLine = lines[cursorLine] ?? '';
+  return offset + Math.min(cursorCol, targetLine.length);
+}
+
+function shouldAutoQueryPiAutocomplete(text: string, caret: number): boolean {
+  const { lines, cursorLine, cursorCol } = offsetToLineCol(text, caret);
+  const before = (lines[cursorLine] ?? '').slice(0, cursorCol);
+  const trimmed = before.trimStart();
+  if (trimmed.startsWith('/')) return true;
+  if (/(?:^|[^a-zA-Z0-9._-])@(?:"[^"\n]*|[^\s@]*)$/.test(before)) return true;
+  if (/(?:^|\s)(?:\.|~\/|\/)\S*$/.test(before)) return true;
+  return false;
+}
 
 function extractTextContent(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -392,15 +417,14 @@ export function PiSessionConsole({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(session.title);
   const [compactingManual, setCompactingManual] = useState(false);
-  const [fileSuggestions, setFileSuggestions] = useState<WorkspaceFileSuggestion[]>([]);
-  const [fileLoading, setFileLoading] = useState(false);
-  const [fileError, setFileError] = useState<string | null>(null);
+  const [nativeAuto, setNativeAuto] = useState<PiAutocompleteResult | null>(null);
+  const [autoLoading, setAutoLoading] = useState(false);
 
   const [pinnedBottom, setPinnedBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const manualCompactRef = useRef(false);
-  const fileReqSeqRef = useRef(0);
+  const autoReqSeqRef = useRef(0);
 
   const connect = useCallback(async () => {
     setLoading(true);
@@ -682,121 +706,74 @@ export function PiSessionConsole({
     return map;
   }, [snapshot?.messages]);
 
-  // `/` 自动补全（Pi 指令）与 `@` 自动补全（工作区文件/目录）
-  const slashQuery = useMemo(() => {
+  const atFileQuery = useMemo(() => {
     if (menuDismissed) return null;
-    const q = getQuickQuery(input, caret);
-    return q?.trigger === '/' ? q : null;
+    return extractAtFileQuery(input, caret);
   }, [menuDismissed, input, caret]);
 
-  const atFileQuery = useMemo(() => {
-    if (menuDismissed || slashQuery) return null;
-    return extractAtFileQuery(input, caret);
-  }, [menuDismissed, slashQuery, input, caret]);
-
+  // 直接调用 Pi 原生 CombinedAutocompleteProvider 获取 `/`、参数、`@`、路径补全
   useEffect(() => {
-    if (!atFileQuery) {
-      setFileSuggestions([]);
-      setFileLoading(false);
-      setFileError(null);
+    if (menuDismissed || !shouldAutoQueryPiAutocomplete(input, caret)) {
+      setNativeAuto(null);
+      setAutoLoading(false);
       return;
     }
-    const seq = ++fileReqSeqRef.current;
-    setFileLoading(true);
-    setFileError(null);
+
+    const seq = ++autoReqSeqRef.current;
+    const { lines, cursorLine, cursorCol } = offsetToLineCol(input, caret);
+    setAutoLoading(true);
+
     void window.routerDesktop
-      .piListFiles({ sessionId: session.id, query: atFileQuery.query, limit: 15 })
-      .then((list) => {
-        if (fileReqSeqRef.current === seq) {
-          setFileSuggestions(list);
-          setFileLoading(false);
-        }
+      .piAutocomplete({
+        sessionId: session.id,
+        lines,
+        cursorLine,
+        cursorCol,
       })
-      .catch((err) => {
-        if (fileReqSeqRef.current === seq) {
-          setFileSuggestions([]);
-          setFileLoading(false);
-          setFileError(err instanceof Error ? err.message : String(err));
-        }
+      .then((res) => {
+        if (autoReqSeqRef.current !== seq) return;
+        setNativeAuto(res);
+        setAutoLoading(false);
+      })
+      .catch(() => {
+        if (autoReqSeqRef.current !== seq) return;
+        setNativeAuto(null);
+        setAutoLoading(false);
       });
-  }, [atFileQuery, session.id]);
+  }, [menuDismissed, input, caret, session.id]);
 
-  const slashOptions = useMemo<Array<Suggestion & { commandInfo: PiCommandInfo }>>(() => {
-    if (!slashQuery || !snapshot) return [];
-    const query = slashQuery.query;
-    const order: Record<PiCommandInfo['source'], number> = {
-      skill: 0,
-      prompt: 1,
-      extension: 2,
-      builtin: 3,
-    };
-    return [...snapshot.commands]
-      .sort((a, b) => order[a.source] - order[b.source])
-      .filter(
-        (cmd) =>
-          cmd.name.toLowerCase().includes(query) ||
-          cmd.command.toLowerCase().includes(query) ||
-          cmd.description.toLowerCase().includes(query),
-      )
-      .slice(0, 10)
-      .map((cmd) => ({
-        token: cmd.command,
-        label: cmd.command,
-        detail: cmd.description,
-        category: cmd.source,
-        commandInfo: cmd,
-      }));
-  }, [slashQuery, snapshot]);
-
-  const activePopupKind: 'slash' | 'file' | null =
-    slashOptions.length > 0 ? 'slash' : atFileQuery ? 'file' : null;
-  // file 弹窗底部固定附带一项「浏览本机文件 / 文件夹…」
-  const popupLength =
-    activePopupKind === 'slash'
-      ? slashOptions.length
-      : activePopupKind === 'file'
-        ? fileSuggestions.length + 1
-        : 0;
+  const isAtMode = Boolean(atFileQuery) && !(nativeAuto?.prefix.startsWith('/'));
+  const nativeItems = nativeAuto?.items ?? [];
+  const showMenu = !menuDismissed && (nativeItems.length > 0 || isAtMode);
+  const popupLength = isAtMode ? nativeItems.length + 1 : nativeItems.length;
   const activeMenuIdx = Math.min(menuIdx, Math.max(0, popupLength - 1));
 
-  const applyCommandOption = (opt: Suggestion) => {
-    if (!slashQuery) return;
-    const next = insertQuickSuggestion(input, slashQuery, opt);
-    setInput(next.text);
-    setCaret(next.caret);
-    setMenuIdx(0);
-    setMenuDismissed(true);
-    requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(next.caret, next.caret);
+  const applyNativeCompletion = async (
+    item: PiAutocompleteItem,
+    overridePrefix?: string,
+    overrideCaret?: number,
+  ) => {
+    const pos = overrideCaret ?? caret;
+    const prefix = overridePrefix ?? nativeAuto?.prefix ?? '';
+    const { lines, cursorLine, cursorCol } = offsetToLineCol(input, pos);
+
+    const applied = await window.routerDesktop.piApplyCompletion({
+      sessionId: session.id,
+      lines,
+      cursorLine,
+      cursorCol,
+      item,
+      prefix,
     });
-  };
 
-  const applyFileOption = (item: WorkspaceFileSuggestion) => {
-    if (!atFileQuery) return;
-    const hasSpace = item.path.includes(' ');
-    const prefix = input.slice(0, atFileQuery.start);
-    const tail = input.slice(atFileQuery.end);
-
-    let inserted: string;
-    let shouldClose: boolean;
-    if (item.isDirectory) {
-      const dirPath = item.path.endsWith('/') ? item.path : `${item.path}/`;
-      inserted = hasSpace || atFileQuery.quoted ? `@"${dirPath}` : `@${dirPath}`;
-      shouldClose = false;
-    } else {
-      inserted = `${formatAtMention(item)} `;
-      shouldClose = true;
-    }
-
-    const nextTail = shouldClose && tail.startsWith(' ') ? tail.slice(1) : tail;
-    const nextText = `${prefix}${inserted}${nextTail}`;
-    const nextCaret = prefix.length + inserted.length;
+    const nextText = applied.lines.join('\n');
+    const nextCaret = lineColToOffset(applied.lines, applied.cursorLine, applied.cursorCol);
+    const keepOpenForDir = item.label.endsWith('/');
 
     setInput(nextText);
     setCaret(nextCaret);
     setMenuIdx(0);
-    setMenuDismissed(shouldClose);
+    setMenuDismissed(!keepOpenForDir);
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(nextCaret, nextCaret);
@@ -873,7 +850,8 @@ export function PiSessionConsole({
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
-    if (popupLength > 0) {
+
+    if (showMenu && popupLength > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setMenuIdx((activeMenuIdx + 1) % popupLength);
@@ -886,16 +864,11 @@ export function PiSessionConsole({
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
         e.preventDefault();
-        if (activePopupKind === 'slash') {
-          const picked = slashOptions[activeMenuIdx];
-          if (picked) applyCommandOption(picked);
-        } else if (activePopupKind === 'file') {
-          if (activeMenuIdx < fileSuggestions.length) {
-            const picked = fileSuggestions[activeMenuIdx];
-            if (picked) applyFileOption(picked);
-          } else {
-            void handleBrowseSystemFiles();
-          }
+        if (activeMenuIdx < nativeItems.length) {
+          const picked = nativeItems[activeMenuIdx];
+          if (picked) void applyNativeCompletion(picked);
+        } else if (isAtMode) {
+          void handleBrowseSystemFiles();
         }
         return;
       }
@@ -904,6 +877,31 @@ export function PiSessionConsole({
         setMenuDismissed(true);
         return;
       }
+    }
+
+    // 与 Pi 终端一致：无弹窗时按 Tab 强制触发路径/参数补全
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const { lines, cursorLine, cursorCol } = offsetToLineCol(input, caret);
+      void window.routerDesktop
+        .piAutocomplete({
+          sessionId: session.id,
+          lines,
+          cursorLine,
+          cursorCol,
+          force: true,
+        })
+        .then((res) => {
+          if (!res || res.items.length === 0) return;
+          if (res.items.length === 1) {
+            void applyNativeCompletion(res.items[0]!, res.prefix, caret);
+          } else {
+            setNativeAuto(res);
+            setMenuIdx(0);
+            setMenuDismissed(false);
+          }
+        });
+      return;
     }
 
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -1489,126 +1487,98 @@ export function PiSessionConsole({
             </div>
           )}
 
-          {/* `/` Pi 命令或 `@` 工作区文件自动补全弹出菜单 */}
+          {/* Pi 原生自动补全弹出菜单（复用 CombinedAutocompleteProvider） */}
           <AnimatePresence>
-            {activePopupKind && (
+            {showMenu && (
               <motion.div
                 role="listbox"
-                aria-label={activePopupKind === 'slash' ? 'Pi 指令补全' : '工作区文件引用'}
+                aria-label="Pi 自动补全"
                 initial={{ opacity: 0, y: 6, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 4, scale: 0.98 }}
                 transition={{ duration: 0.12 }}
                 className="ra-scroll absolute right-0 bottom-full left-0 z-30 mb-2 max-h-64 overflow-y-auto rounded-xl border border-white/[0.12] bg-[#131722]/98 p-1 shadow-2xl shadow-black/75 backdrop-blur-xl"
               >
-                {activePopupKind === 'slash'
-                  ? slashOptions.map((opt, idx) => {
-                      const badge = COMMAND_SOURCE_STYLE[opt.commandInfo.source];
-                      return (
-                        <button
-                          key={`${opt.commandInfo.source}-${opt.token}`}
-                          type="button"
-                          role="option"
-                          aria-selected={idx === activeMenuIdx}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            applyCommandOption(opt);
-                          }}
-                          className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                            idx === activeMenuIdx
-                              ? 'bg-indigo-500/20 text-white'
-                              : 'text-zinc-300 hover:bg-white/[0.05]'
-                          }`}
-                        >
-                          <div className="flex min-w-0 shrink-0 items-center gap-2">
-                            <span
-                              className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}
-                            >
-                              {badge.text}
-                            </span>
-                            <span className="font-mono font-semibold text-cyan-300">{opt.label}</span>
-                            {opt.commandInfo.argumentHint && (
-                              <span className="font-mono text-[10.5px] text-zinc-500">
-                                {opt.commandInfo.argumentHint}
-                              </span>
-                            )}
-                          </div>
-                          <span className="truncate text-[11px] text-zinc-400">{opt.detail}</span>
-                        </button>
-                      );
-                    })
-                  : (
-                    <>
-                      {fileLoading ? (
-                        <div className="flex items-center gap-2 px-3 py-2 text-xs text-zinc-400">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300" />
-                          <span>正在扫描工作区文件...</span>
-                        </div>
-                      ) : fileError ? (
-                        <div className="px-3 py-2 text-xs text-rose-300">
-                          读取文件列表失败：{fileError}
-                        </div>
-                      ) : fileSuggestions.length === 0 ? (
-                        <div className="px-3 py-2 text-[11px] text-zinc-400">
-                          当前目录暂无匹配文件，可输入 <code className="font-mono text-cyan-300">@~/</code> 或{' '}
-                          <code className="font-mono text-cyan-300">@/</code> 浏览任意路径，或选择本机文件：
-                        </div>
-                      ) : (
-                        fileSuggestions.map((file, idx) => (
-                          <button
-                            key={file.path}
-                            type="button"
-                            role="option"
-                            aria-selected={idx === activeMenuIdx}
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              applyFileOption(file);
-                            }}
-                            className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-left text-xs transition-colors ${
-                              idx === activeMenuIdx
-                                ? 'bg-indigo-500/20 text-white'
-                                : 'text-zinc-300 hover:bg-white/[0.05]'
-                            }`}
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              {file.isDirectory ? (
-                                <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-                              ) : (
-                                <FileCode2 className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
-                              )}
-                              <span className="truncate font-mono text-zinc-100">
-                                {file.isDirectory && !file.path.endsWith('/') ? `${file.path}/` : file.path}
-                              </span>
-                            </div>
-                            <span className="shrink-0 text-[10.5px] text-zinc-500">
-                              {file.isDirectory ? '目录 · 继续选择' : '文件'}
-                            </span>
-                          </button>
-                        ))
-                      )}
-
+                {autoLoading && nativeItems.length === 0 ? (
+                  <div className="flex items-center gap-2 px-3 py-2 text-xs text-zinc-400">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300" />
+                    <span>正在查询 Pi 补全...</span>
+                  </div>
+                ) : nativeItems.length === 0 && isAtMode ? (
+                  <div className="px-3 py-2 text-[11px] text-zinc-400">
+                    当前目录暂无匹配文件，可输入 <code className="font-mono text-cyan-300">@~/</code> 或{' '}
+                    <code className="font-mono text-cyan-300">@/</code> 浏览任意路径，或选择本机文件：
+                  </div>
+                ) : (
+                  nativeItems.map((item, idx) => {
+                    const isSlash = nativeAuto?.prefix.startsWith('/') && !nativeAuto.prefix.includes(' ');
+                    const isDir = item.label.endsWith('/');
+                    const isFile = Boolean(
+                      isAtMode || isDir || item.value.includes('/') || item.value.startsWith('@'),
+                    );
+                    return (
                       <button
+                        key={`${item.value}-${idx}`}
                         type="button"
                         role="option"
-                        aria-selected={activeMenuIdx === fileSuggestions.length}
+                        aria-selected={idx === activeMenuIdx}
                         onMouseDown={(e) => {
                           e.preventDefault();
-                          void handleBrowseSystemFiles();
+                          void applyNativeCompletion(item);
                         }}
-                        className={`mt-0.5 flex w-full items-center justify-between gap-3 rounded-lg border-t border-white/[0.06] px-3 py-2 text-left text-xs transition-colors ${
-                          activeMenuIdx === fileSuggestions.length
+                        className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-left text-xs transition-colors ${
+                          idx === activeMenuIdx
                             ? 'bg-indigo-500/20 text-white'
-                            : 'text-cyan-200 hover:bg-white/[0.05]'
+                            : 'text-zinc-300 hover:bg-white/[0.05]'
                         }`}
                       >
-                        <span className="inline-flex items-center gap-2 font-medium">
-                          <FolderOpen className="h-3.5 w-3.5 text-cyan-300" />
-                          浏览本机文件 / 文件夹...
-                        </span>
-                        <span className="text-[10.5px] text-zinc-400">支持多选任意路径</span>
+                        <div className="flex min-w-0 shrink-0 items-center gap-2">
+                          {isSlash ? (
+                            <span className="font-mono font-semibold text-cyan-300">/{item.label}</span>
+                          ) : isDir ? (
+                            <>
+                              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                              <span className="truncate font-mono text-zinc-100">{item.label}</span>
+                            </>
+                          ) : isFile ? (
+                            <>
+                              <FileCode2 className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                              <span className="truncate font-mono text-zinc-100">{item.label}</span>
+                            </>
+                          ) : (
+                            <span className="font-mono font-medium text-cyan-200">{item.label}</span>
+                          )}
+                        </div>
+                        {item.description && (
+                          <span className="truncate text-[11px] text-zinc-400">{item.description}</span>
+                        )}
                       </button>
-                    </>
-                  )}
+                    );
+                  })
+                )}
+
+                {isAtMode && (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={activeMenuIdx === nativeItems.length}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      void handleBrowseSystemFiles();
+                    }}
+                    className={`mt-0.5 flex w-full items-center justify-between gap-3 rounded-lg border-t border-white/[0.06] px-3 py-2 text-left text-xs transition-colors ${
+                      activeMenuIdx === nativeItems.length
+                        ? 'bg-indigo-500/20 text-white'
+                        : 'text-cyan-200 hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2 font-medium">
+                      <FolderOpen className="h-3.5 w-3.5 text-cyan-300" />
+                      浏览本机文件 / 文件夹...
+                    </span>
+                    <span className="text-[10.5px] text-zinc-400">支持多选任意路径</span>
+                  </button>
+                )}
               </motion.div>
             )}
           </AnimatePresence>

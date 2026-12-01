@@ -22,7 +22,10 @@ export function App() {
     selectedWorkspaceId,
     setSelectedWorkspaceId,
     selectedSessionId,
+    sessionViewMode,
     openSession,
+    openSessionTerminal,
+    closeSessionTerminal,
     submitPrompt,
     clearDryRun,
     resolveClarification,
@@ -115,7 +118,7 @@ export function App() {
             onSelectSession={openSession}
             onAddWorkspaces={() => void pickWorkspaces()}
             onArchiveSession={(id) => void archiveSession(id)}
-            onAttachSession={(id) => void attachSession(id)}
+            onAttachSession={openSessionTerminal}
           />
 
           <main className="flex min-w-0 flex-1 flex-col">
@@ -172,7 +175,7 @@ export function App() {
                 onClearWorkspaceFilter={() => setSelectedWorkspaceId(null)}
                 onOpenSession={openSession}
                 onFixJob={(job) => setFixingJob(job)}
-                onAttachSession={(id) => void attachSession(id)}
+                onAttachSession={openSessionTerminal}
                 onQuickPrompt={(draft) => setDraftPrefix(draft)}
               />
             )}
@@ -185,7 +188,10 @@ export function App() {
                 liveJobs={state.liveJobs}
                 parsedLogs={state.parsedLogs}
                 routingByJobId={state.routingByJobId}
-                onAttach={(id) => void attachSession(id)}
+                viewMode={sessionViewMode}
+                onAttach={openSessionTerminal}
+                onExitTerminal={closeSessionTerminal}
+                onOpenExternalTerminal={(id) => void attachSession(id)}
                 onArchive={(id) => void archiveSession(id)}
                 onFixJob={(job) => setFixingJob(job)}
                 onNotice={(tone, message) => pushToast(tone, message)}
@@ -216,8 +222,11 @@ export function App() {
               onResolve={(id, cand) => void resolveClarification(id, cand)}
             />
 
-            {/* 底部常驻指挥输入框（进入 Pi 原生会话控制台时隐藏，由 Pi 控制台独占交互） */}
-            {!(activeView === 'session' && selectedSession?.adapter === 'pi') && (
+            {/* 底部常驻指挥输入框（进入 Pi 原生会话控制台或内嵌终端时隐藏） */}
+            {!(
+              activeView === 'session' &&
+              (selectedSession?.adapter === 'pi' || sessionViewMode === 'terminal')
+            ) && (
               <CommandComposer
                 workspaces={state.workspaces}
                 sessions={state.sessions}
