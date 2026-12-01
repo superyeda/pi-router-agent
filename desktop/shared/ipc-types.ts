@@ -4,6 +4,15 @@ import type {
   DiscoveredWorkspaceRepo,
   JobManagerStats,
   JobRecord,
+  PiAgentMessage,
+  PiBashResult,
+  PiCommandInfo,
+  PiCompactionResult,
+  PiExtensionUiRequest,
+  PiExtensionUiResponse,
+  PiModelInfo,
+  PiSessionState,
+  PiSessionStats,
   RouterCallKind,
   RouterLlmResolution,
   RouterMetricsRow,
@@ -21,6 +30,15 @@ export type {
   DiscoveredWorkspaceRepo,
   JobManagerStats,
   JobRecord,
+  PiAgentMessage,
+  PiBashResult,
+  PiCommandInfo,
+  PiCompactionResult,
+  PiExtensionUiRequest,
+  PiExtensionUiResponse,
+  PiModelInfo,
+  PiSessionState,
+  PiSessionStats,
   RouterCallKind,
   RouterLlmResolution,
   RouterMetricsRow,
@@ -106,7 +124,13 @@ export interface SettingsSnapshot {
   defaultAgent: AgentAdapterName;
   workspaceOverrides: Record<string, AgentAdapterName>;
   agents: {
-    pi: { binary: string; model: string; provider: string; thinking: string };
+    pi: {
+      binary: string;
+      model: string;
+      provider: string;
+      thinking: string;
+      approveProjectResources: boolean;
+    };
     claudeCode: { binary: string; model: string; permissionMode: string };
     codex: { binary: string; model: string; sandbox: string };
     geminiCli: { binary: string; model: string; approvalMode: string };
@@ -135,7 +159,13 @@ export interface SaveSettingsRequest {
   defaultAgent?: AgentAdapterName;
   workspaceOverrides?: Record<string, AgentAdapterName>;
   agents?: {
-    pi?: { binary?: string; model?: string; provider?: string; thinking?: string };
+    pi?: {
+      binary?: string;
+      model?: string;
+      provider?: string;
+      thinking?: string;
+      approveProjectResources?: boolean;
+    };
     claudeCode?: { binary?: string; model?: string; permissionMode?: string };
     codex?: { binary?: string; model?: string; sandbox?: string };
     geminiCli?: { binary?: string; model?: string; approvalMode?: string };
@@ -249,6 +279,87 @@ export interface FixTargetRequest {
   };
 }
 
+export interface PiSessionSnapshot {
+  sessionId: string;
+  externalSessionId: string;
+  workspaceId: string;
+  connected: boolean;
+  state: PiSessionState;
+  stats: PiSessionStats | null;
+  messages: PiAgentMessage[];
+  commands: PiCommandInfo[];
+  availableModels: PiModelInfo[];
+  availableThinkingLevels: string[];
+  pendingUiRequests: PiExtensionUiRequest[];
+  queuedSteering: string[];
+  queuedFollowUp: string[];
+  statusEntries: Record<string, string>;
+  widgets: Record<string, { lines: string[]; placement: 'aboveEditor' | 'belowEditor' }>;
+}
+
+export type PiLiveEvent =
+  | { type: 'connected'; snapshot: PiSessionSnapshot }
+  | { type: 'disconnected'; reason?: string }
+  | { type: 'error'; message: string }
+  | { type: 'state_changed'; state: Partial<PiSessionState> }
+  | { type: 'messages_sync'; messages: PiAgentMessage[] }
+  | { type: 'stats_updated'; stats: PiSessionStats }
+  | { type: 'commands_updated'; commands: PiCommandInfo[] }
+  | { type: 'agent_start' }
+  | { type: 'agent_settled'; aborted: boolean }
+  | { type: 'message_start'; message: PiAgentMessage }
+  | {
+      type: 'message_update';
+      assistantMessageEvent: {
+        type: string;
+        contentIndex?: number;
+        delta?: string;
+        content?: string;
+        id?: string;
+        toolName?: string;
+        toolCall?: unknown;
+        error?: { errorMessage?: string };
+      };
+    }
+  | { type: 'message_end'; message: PiAgentMessage }
+  | {
+      type: 'tool_execution_start';
+      toolCallId?: string;
+      toolName: string;
+      args?: unknown;
+    }
+  | {
+      type: 'tool_execution_update';
+      toolCallId?: string;
+      toolName: string;
+      args?: unknown;
+      partialResult?: unknown;
+    }
+  | {
+      type: 'tool_execution_end';
+      toolCallId?: string;
+      toolName: string;
+      result?: unknown;
+      isError: boolean;
+      durationMs?: number;
+    }
+  | { type: 'bash_execution_update'; id?: string; delta: string }
+  | { type: 'compaction_start'; reason?: string }
+  | { type: 'compaction_end'; result?: PiCompactionResult; aborted?: boolean; errorMessage?: string }
+  | { type: 'auto_retry_start'; attempt: number; maxAttempts: number; delayMs: number; errorMessage?: string }
+  | { type: 'auto_retry_end'; success: boolean; attempt: number; finalError?: string }
+  | { type: 'queue_update'; steering: string[]; followUp: string[] }
+  | { type: 'extension_ui_request'; request: PiExtensionUiRequest }
+  | { type: 'extension_ui_resolved'; requestId: string }
+  | { type: 'extension_error'; extensionPath?: string; event?: string; error: string };
+
+export interface PiSendInputResult {
+  ok: boolean;
+  handledBy?: 'prompt' | 'steer' | 'followUp' | 'control' | 'tui_only';
+  message?: string;
+  disposition?: string;
+}
+
 export type DesktopEvent =
   | { type: 'snapshot:sync'; payload: InitialSnapshot }
   | { type: 'routing:state'; payload: { inFlight: number } }
@@ -292,7 +403,8 @@ export type DesktopEvent =
       };
     }
   | { type: 'stats:changed'; payload: JobManagerStats }
-  | { type: 'ui:focus_session'; payload: { sessionId: string } };
+  | { type: 'ui:focus_session'; payload: { sessionId: string } }
+  | { type: 'pi:event'; payload: { sessionId: string; event: PiLiveEvent } };
 
 export interface RouterDesktopApi {
   getSnapshot(includeArchived?: boolean): Promise<InitialSnapshot>;
@@ -308,6 +420,32 @@ export interface RouterDesktopApi {
   removeWorkspace(workspaceId: string): Promise<RemoveWorkspaceResult>;
   archiveSession(sessionId: string): Promise<{ ok: boolean }>;
   attachSession(sessionId: string): Promise<{ ok: boolean; terminal: string }>;
+  getPiCommands(workspaceId?: string): Promise<PiCommandInfo[]>;
+  piConnectSession(sessionId: string): Promise<PiSessionSnapshot>;
+  piDisconnectSession(sessionId: string): Promise<{ ok: boolean }>;
+  piRefreshSession(sessionId: string): Promise<PiSessionSnapshot>;
+  piSendInput(req: {
+    sessionId: string;
+    input: string;
+    mode?: 'prompt' | 'steer' | 'followUp';
+  }): Promise<PiSendInputResult>;
+  piAbort(sessionId: string): Promise<{ ok: boolean }>;
+  piClearQueue(sessionId: string): Promise<{ steering: string[]; followUp: string[] }>;
+  piSetModel(req: { sessionId: string; provider: string; modelId: string }): Promise<PiModelInfo>;
+  piSetThinkingLevel(req: { sessionId: string; level: string }): Promise<{ ok: boolean }>;
+  piCompact(req: { sessionId: string; customInstructions?: string }): Promise<{ ok: boolean; summary?: string }>;
+  piRunBash(req: {
+    sessionId: string;
+    command: string;
+    excludeFromContext?: boolean;
+  }): Promise<PiBashResult>;
+  piAbortBash(sessionId: string): Promise<{ ok: boolean }>;
+  piSetSessionName(req: { sessionId: string; name: string }): Promise<{ ok: boolean }>;
+  piExportHtml(req: { sessionId: string; outputPath?: string }): Promise<{ path: string }>;
+  piRespondExtensionUi(req: {
+    sessionId: string;
+    response: PiExtensionUiResponse;
+  }): Promise<{ ok: boolean }>;
   runDoctor(options?: { probe?: boolean }): Promise<DoctorReport>;
   getSettings(): Promise<SettingsSnapshot>;
   saveSettings(req: SaveSettingsRequest): Promise<SettingsSnapshot>;

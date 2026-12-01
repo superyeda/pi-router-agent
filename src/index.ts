@@ -133,7 +133,7 @@ async function main() {
           process.stdout.write('\n');
         }
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 
@@ -147,7 +147,7 @@ async function main() {
         const list = rt.sessionRepo.listActive({ includeArchived: opts.all, limit: 50 });
         console.log(formatSessionTable(list));
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 
@@ -161,7 +161,7 @@ async function main() {
         const limit = Math.max(1, Number.parseInt(opts.limit, 10) || 20);
         console.log(formatJobTable(rt.jobRepo.listRecent(limit)));
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 
@@ -189,7 +189,7 @@ async function main() {
         );
         console.log(fs.readFileSync(job.logPath, 'utf-8'));
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 
@@ -256,7 +256,7 @@ async function main() {
       await new Promise<void>((resolve) => {
         const stop = () => {
           clearInterval(timer);
-          rt.db.close();
+          rt.close();
           process.stdout.write('\n');
           resolve();
         };
@@ -276,7 +276,7 @@ async function main() {
         const list = rt.dispatcher.refreshWorkspaces(opts.refresh);
         console.log(formatWorkspaceTable(list));
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 
@@ -295,7 +295,7 @@ async function main() {
           console.log(pc.dim(`= 已存在，已跳过: ${skippedPath}`));
         }
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 
@@ -346,7 +346,7 @@ async function main() {
           console.log(pc.dim(`= 已存在，已跳过: ${skippedPath}`));
         }
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 
@@ -365,7 +365,7 @@ async function main() {
         }
         console.log(pc.green(`- 已移除工作区 ${pc.bold(res.removed.id)} (${res.removed.path})`));
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 
@@ -398,7 +398,7 @@ async function main() {
         const code = await targetAdapter.attach(ws.path, target.externalSessionId);
         process.exitCode = code;
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 
@@ -417,7 +417,7 @@ async function main() {
         rt.sessionRepo.archive(target.id);
         console.log(pc.green(`已归档 #${target.id} (${target.title})`));
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 
@@ -491,7 +491,7 @@ async function main() {
           console.log(pc.yellow(`  已清理 ${resetCount} 个残留运行锁`));
         }
       } finally {
-        rt.db.close();
+        rt.close();
       }
     });
 

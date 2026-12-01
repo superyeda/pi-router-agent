@@ -6,7 +6,34 @@ export type {
   AgentRunResult,
   AgentStreamCallbacks,
 } from './adapters/types.js';
-export { buildPiAttachArgs, buildPiRunArgs, PiAdapter } from './adapters/pi-adapter.js';
+export { buildPiAttachArgs, buildPiRunArgs, PiAdapter, PiStreamAccumulator } from './adapters/pi-adapter.js';
+export {
+  PI_BUILTIN_RPC_COMMANDS,
+  type ParsedPiSlashCommand,
+  parsePiSlashCommand,
+  type PiCommandInfo,
+  type PiCommandSource,
+} from './adapters/pi-command-parser.js';
+export {
+  buildPiRpcArgs,
+  type PiAgentMessage,
+  type PiBashResult,
+  type PiCompactionResult,
+  type PiExtensionUiRequest,
+  type PiExtensionUiResponse,
+  type PiModelInfo,
+  PiRpcClient,
+  type PiRpcEvent,
+  PiRpcPool,
+  type PiRpcStartOptions,
+  type PiSessionState,
+  type PiSessionStats,
+} from './adapters/pi-rpc-client.js';
+export {
+  mergePiCommands,
+  parseMarkdownFrontmatter,
+  scanLocalPiCommands,
+} from './discovery/pi-command-scanner.js';
 export {
   buildClaudeAttachArgs,
   buildClaudeRunArgs,

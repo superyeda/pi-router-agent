@@ -1,6 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process';
 import type { AppConfig } from '../config/config.js';
-import { JsonlFramer } from './jsonl-framer.js';
+import {
+  type PiCommandInfo,
+  parsePiSlashCommand,
+} from './pi-command-parser.js';
+import { PiRpcPool } from './pi-rpc-client.js';
 import type {
   AgentAdapter,
   AgentAttachSpec,
@@ -9,7 +13,10 @@ import type {
   AgentStreamCallbacks,
 } from './types.js';
 
-type PiConfig = AppConfig['pi'];
+type PiConfig = Omit<AppConfig['pi'], 'approveProjectResources' | 'rpcIdleTimeoutMs'> & {
+  approveProjectResources?: boolean;
+  rpcIdleTimeoutMs?: number;
+};
 
 interface PiEventBase {
   type?: string;
@@ -21,6 +28,9 @@ export function buildPiRunArgs(piConfig: PiConfig, req: AgentRunRequest): string
 
   if (req.title) {
     args.push('--name', req.title);
+  }
+  if (piConfig.approveProjectResources === true) {
+    args.push('--approve');
   }
   if (piConfig.sessionDir) {
     args.push('--session-dir', piConfig.sessionDir);
@@ -45,6 +55,9 @@ export function buildPiRunArgs(piConfig: PiConfig, req: AgentRunRequest): string
 
 export function buildPiAttachArgs(piConfig: PiConfig, externalSessionId: string): string[] {
   const args: string[] = ['--session-id', externalSessionId];
+  if (piConfig.approveProjectResources === true) {
+    args.push('--approve');
+  }
   if (piConfig.sessionDir) {
     args.push('--session-dir', piConfig.sessionDir);
   }
@@ -192,8 +205,11 @@ export class PiStreamAccumulator {
 export class PiAdapter implements AgentAdapter {
   readonly name = 'pi' as const;
   readonly displayName = 'Pi CLI';
+  readonly rpcPool: PiRpcPool;
 
-  constructor(private readonly piConfig: PiConfig) {}
+  constructor(private readonly piConfig: PiConfig) {
+    this.rpcPool = new PiRpcPool(piConfig);
+  }
 
   buildAttachSpec(cwd: string, externalSessionId: string): AgentAttachSpec {
     return {
@@ -203,72 +219,208 @@ export class PiAdapter implements AgentAdapter {
     };
   }
 
+  async getCommands(cwd?: string, forceRefresh = false): Promise<PiCommandInfo[]> {
+    return this.rpcPool.probeCommands(cwd, { forceRefresh, includeBuiltins: true });
+  }
+
+  async releaseSession(externalSessionId: string): Promise<void> {
+    await this.rpcPool.release(externalSessionId);
+  }
+
+  async dispose(): Promise<void> {
+    await this.rpcPool.disposeAll();
+  }
+
   async run(
     request: AgentRunRequest,
     callbacks?: AgentStreamCallbacks,
   ): Promise<AgentRunResult> {
-    const args = buildPiRunArgs(this.piConfig, request);
-    const framer = new JsonlFramer();
-    const acc = new PiStreamAccumulator(request.externalSessionId);
+    const parsed = parsePiSlashCommand(request.prompt);
 
-    const exitCode = await new Promise<number>((resolve, reject) => {
-      const child = spawn(this.piConfig.binary, args, {
-        cwd: request.cwd,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-
-      let stderr = '';
-
-      const handleLines = (lines: string[]) => {
-        for (const line of lines) {
-          try {
-            const event = JSON.parse(line) as PiEventBase;
-            acc.consumeEvent(event, callbacks);
-          } catch {
-            // 忽略非 JSON 噪声行，避免单行格式异常打断流消费
-          }
-        }
+    if (parsed.kind === 'tui_only') {
+      callbacks?.onTextDelta?.(parsed.hint);
+      return {
+        externalSessionId: request.externalSessionId,
+        assistantReply: parsed.hint,
+        observedFiles: [],
+        aborted: false,
+        stopReason: 'stop',
       };
-
-      child.stdout.on('data', (chunk: Buffer) => {
-        handleLines(framer.push(chunk));
-      });
-
-      child.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString('utf-8');
-      });
-
-      child.on('error', (err) => {
-        reject(new Error(`启动 pi CLI 失败 (${this.piConfig.binary}): ${err.message}`));
-      });
-
-      child.on('close', (code) => {
-        handleLines(framer.flush());
-        if (code !== 0) {
-          reject(
-            new Error(
-              `pi 执行失败 (exit ${code ?? -1}): ${stderr.trim() || acc.errorMessage || '未知错误'}`,
-            ),
-          );
-          return;
-        }
-        resolve(code ?? 0);
-      });
-    });
-
-    const result = acc.toResult();
-
-    // 遵循 pi docs/cli-integration.md：JSON 模式下助手报错或中止可能仍返回 exit 0，需显式检查事件状态
-    if (exitCode !== 0 || result.stopReason === 'error' || result.aborted) {
-      throw new Error(
-        `pi 会话未正常完成 (stopReason=${result.stopReason}, aborted=${result.aborted}): ${acc.errorMessage || '请检查 pi 模型配置或网络状态'}`,
-      );
     }
 
-    return result;
+    const client = this.rpcPool.acquire({
+      cwd: request.cwd,
+      externalSessionId: request.externalSessionId,
+      title: request.title,
+    });
+
+    try {
+      if (parsed.kind !== 'prompt') {
+        const reply = await this.executeControlCommand(client, parsed);
+        callbacks?.onTextDelta?.(reply);
+        return {
+          externalSessionId: request.externalSessionId,
+          assistantReply: reply,
+          observedFiles: [],
+          aborted: false,
+          stopReason: 'stop',
+        };
+      }
+
+      const acc = new PiStreamAccumulator(request.externalSessionId);
+      let unsubscribe: () => void = () => {};
+
+      const settledPromise = new Promise<void>((resolve, reject) => {
+        unsubscribe = client.subscribe((event) => {
+          acc.consumeEvent(event, callbacks);
+          if (event.type === 'agent_settled') {
+            resolve();
+          } else if (event.type === 'rpc_closed') {
+            if (acc.settled) {
+              resolve();
+            } else {
+              const reason =
+                typeof event.error === 'string' && event.error
+                  ? event.error
+                  : `pi RPC 连接意外关闭 (code=${String(event.code ?? -1)})`;
+              reject(new Error(reason));
+            }
+          }
+        });
+      });
+
+      try {
+        const resp = await client.prompt(parsed.message);
+        if (resp?.disposition === 'handled') {
+          unsubscribe();
+          const handledMsg = `已执行 Pi 指令：${parsed.message}`;
+          callbacks?.onTextDelta?.(handledMsg);
+          return {
+            externalSessionId: request.externalSessionId,
+            assistantReply: handledMsg,
+            observedFiles: [],
+            aborted: false,
+            stopReason: 'stop',
+          };
+        }
+
+        await settledPromise;
+      } finally {
+        unsubscribe();
+      }
+
+      // 尽量从 RPC state 校准真实 sessionId
+      try {
+        const state = await client.getState();
+        if (state?.sessionId) {
+          acc.sessionId = state.sessionId;
+          callbacks?.onSessionHeader?.(state.sessionId);
+        }
+      } catch {
+        // 状态读取失败不影响主结果返回
+      }
+
+      const result = acc.toResult();
+      if (result.stopReason === 'error' || result.aborted) {
+        throw new Error(
+          `pi 会话未正常完成 (stopReason=${result.stopReason}, aborted=${result.aborted}): ${acc.errorMessage || '请检查 pi 模型配置或网络状态'}`,
+        );
+      }
+
+      return result;
+    } finally {
+      this.rpcPool.scheduleIdleClose(request.externalSessionId);
+    }
+  }
+
+  private async executeControlCommand(
+    client: ReturnType<PiRpcPool['acquire']>,
+    parsed: Exclude<ReturnType<typeof parsePiSlashCommand>, { kind: 'prompt' | 'tui_only' }>,
+  ): Promise<string> {
+    switch (parsed.kind) {
+      case 'compact': {
+        const res = await client.compact(parsed.customInstructions);
+        const tokenNote =
+          res.tokensBefore !== undefined && res.estimatedTokensAfter !== undefined
+            ? `（上下文由 ${res.tokensBefore} 压缩至约 ${res.estimatedTokensAfter} tokens）`
+            : '';
+        return `上下文压缩完成${tokenNote}：\n${res.summary || '（已完成压缩）'}`;
+      }
+
+      case 'set_model': {
+        let provider = parsed.provider;
+        let modelId = parsed.modelId;
+        if (!provider) {
+          const models = await client.getAvailableModels();
+          const matched = models.find(
+            (m) => m.id.toLowerCase() === modelId.toLowerCase() || `${m.provider}/${m.id}`.toLowerCase() === modelId.toLowerCase(),
+          );
+          if (!matched) {
+            throw new Error(`未找到模型 "${modelId}"，请使用 provider/modelId 格式指定`);
+          }
+          provider = matched.provider;
+          modelId = matched.id;
+        }
+        const model = await client.setModel(provider, modelId);
+        return `已切换 Pi 模型为 ${model.provider}/${model.id}`;
+      }
+
+      case 'set_thinking_level': {
+        await client.setThinkingLevel(parsed.level);
+        return `已将 Pi 思考深度设置为 ${parsed.level}`;
+      }
+
+      case 'set_session_name': {
+        await client.setSessionName(parsed.name);
+        return `已将 Pi 会话名称更新为：${parsed.name}`;
+      }
+
+      case 'clone': {
+        const res = await client.clone();
+        return res.cancelled ? '克隆会话操作已被扩展取消。' : '已从当前位置克隆出新会话分支。';
+      }
+
+      case 'export_html': {
+        const res = await client.exportHtml(parsed.outputPath);
+        return `已将会话导出为 HTML：${res.path}`;
+      }
+
+      case 'get_session_stats': {
+        const stats = await client.getSessionStats();
+        const usageLine = stats.contextUsage
+          ? `上下文占用：${stats.contextUsage.tokens ?? 0} / ${stats.contextUsage.contextWindow} (${stats.contextUsage.percent ?? 0}%)`
+          : '';
+        return [
+          `会话统计 (${stats.sessionId})：`,
+          `- 消息数：用户 ${stats.userMessages} 条，助手 ${stats.assistantMessages} 条，工具调用 ${stats.toolCalls} 次`,
+          `- Tokens：total ${stats.tokens.total}（in ${stats.tokens.input} / out ${stats.tokens.output} / cacheRead ${stats.tokens.cacheRead}）`,
+          `- 估算费用：$${stats.cost.toFixed(4)}`,
+          usageLine ? `- ${usageLine}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      }
+
+      case 'bash': {
+        const res = await client.bash(parsed.command, parsed.excludeFromContext);
+        const body = res.output?.trim() ? `\`\`\`\n${res.output.trim()}\n\`\`\`` : '（无输出）';
+        return `$ ${parsed.command} (exit=${res.exitCode}${parsed.excludeFromContext ? ', 不注入上下文' : ''})\n${body}`;
+      }
+
+      case 'abort': {
+        await client.abort();
+        return '已发送中止信号给当前 Pi 会话。';
+      }
+
+      case 'clear_queue': {
+        const cleared = await client.clearQueue();
+        return `已清空排队消息（steer ${cleared.steering.length} 条，follow-up ${cleared.followUp.length} 条）。`;
+      }
+    }
   }
 
   async attach(cwd: string, externalSessionId: string): Promise<number> {
+    await this.rpcPool.release(externalSessionId);
     const args = buildPiAttachArgs(this.piConfig, externalSessionId);
     return new Promise<number>((resolve, reject) => {
       const child = spawn(this.piConfig.binary, args, {

@@ -310,17 +310,23 @@ describe('RouterDesktopService', () => {
 
     const settings = await service.getSettings();
     expect(settings.defaultAgent).toBe('pi');
+    expect(settings.agents.pi.approveProjectResources).toBe(true);
     expect(settings.routerLlm.provider).toBe('auto');
 
     const saved = await service.saveSettings({
       defaultAgent: 'claude-code',
+      agents: { pi: { approveProjectResources: false } },
       routerLlm: { provider: 'ollama', model: 'qwen2.5:7b' },
       secrets: { OPENAI_API_KEY: 'sk-desktop-secret-9999' },
     });
     expect(saved.defaultAgent).toBe('claude-code');
+    expect(saved.agents.pi.approveProjectResources).toBe(false);
     expect(saved.routerLlm.provider).toBe('ollama');
     expect(saved.secrets.OPENAI_API_KEY?.configured).toBe(true);
     expect(saved.secrets.OPENAI_API_KEY?.masked).toBe('sk-d...9999');
+
+    const commands = await service.getPiCommands('demo-app');
+    expect(commands.some((c) => c.command === '/compact' && c.source === 'builtin')).toBe(true);
 
     const scanParent = path.join(tmp, 'projects');
     fs.mkdirSync(path.join(scanParent, 'repo-one', '.git'), { recursive: true });

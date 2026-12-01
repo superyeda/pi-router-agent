@@ -17,6 +17,10 @@ import {
   type JobRecord,
   KNOWN_SECRET_ENV_KEYS,
   loadConfig,
+  type PiBashResult,
+  type PiCommandInfo,
+  type PiExtensionUiResponse,
+  type PiModelInfo,
   type PlannedDispatch,
   probeDecisionClient,
   probeRouterLlm,
@@ -37,6 +41,8 @@ import type {
   LiveJobState,
   ParsedJobLog,
   PendingClarification,
+  PiSendInputResult,
+  PiSessionSnapshot,
   ResolveClarificationRequest,
   SaveSettingsRequest,
   SettingsSnapshot,
@@ -48,6 +54,7 @@ import type {
   ToolStep,
 } from '../shared/ipc-types.js';
 import { readAndParseJobLog } from './log-parser.js';
+import { PiSessionBridge } from './pi-session-bridge.js';
 import { detectPreferredTerminal, launchTerminalAttach } from './terminal-launcher.js';
 
 interface PendingClarificationEntry {
@@ -93,6 +100,7 @@ export class RouterDesktopService {
   private readonly configPath: string;
   private readonly envPath: string;
   private readonly unsubscribeMetrics: () => void;
+  private readonly piBridge: PiSessionBridge;
 
   constructor(
     private readonly runtime: RouterRuntime,
@@ -109,6 +117,15 @@ export class RouterDesktopService {
 
     // 清理异常退出残留锁
     this.runtime.sessionRepo.resetStaleLocks();
+
+    this.piBridge = new PiSessionBridge(
+      this.runtime,
+      (event) => this.emit(event),
+      () => {
+        this.markSelfWrite();
+        this.emit({ type: 'snapshot:sync', payload: this.getSnapshot(true) });
+      },
+    );
 
     this.jobManager = new JobManager(
       this.runtime.dispatcher,
@@ -516,6 +533,9 @@ export class RouterDesktopService {
     }
 
     const adapter = this.runtime.adapters?.get(session.adapter) ?? this.runtime.adapter;
+    if (session.adapter === 'pi') {
+      await this.piBridge.releaseExternalSession(session.externalSessionId);
+    }
     const spec = adapter.buildAttachSpec
       ? adapter.buildAttachSpec(ws.path, session.externalSessionId)
       : {
@@ -526,6 +546,77 @@ export class RouterDesktopService {
 
     const { terminal } = await launchTerminalAttach({ spec });
     return { ok: true, terminal };
+  }
+
+  getPiCommands(workspaceId?: string): Promise<PiCommandInfo[]> {
+    return this.piBridge.getCommands(workspaceId);
+  }
+
+  piConnectSession(sessionId: string): Promise<PiSessionSnapshot> {
+    return this.piBridge.connect(sessionId);
+  }
+
+  piDisconnectSession(sessionId: string): { ok: boolean } {
+    return this.piBridge.disconnect(sessionId);
+  }
+
+  piRefreshSession(sessionId: string): Promise<PiSessionSnapshot> {
+    return this.piBridge.refresh(sessionId);
+  }
+
+  piSendInput(req: {
+    sessionId: string;
+    input: string;
+    mode?: 'prompt' | 'steer' | 'followUp';
+  }): Promise<PiSendInputResult> {
+    return this.piBridge.sendInput(req);
+  }
+
+  piAbort(sessionId: string): Promise<{ ok: boolean }> {
+    return this.piBridge.abort(sessionId);
+  }
+
+  piClearQueue(sessionId: string): Promise<{ steering: string[]; followUp: string[] }> {
+    return this.piBridge.clearQueue(sessionId);
+  }
+
+  piSetModel(req: { sessionId: string; provider: string; modelId: string }): Promise<PiModelInfo> {
+    return this.piBridge.setModel(req.sessionId, req.provider, req.modelId);
+  }
+
+  piSetThinkingLevel(req: { sessionId: string; level: string }): Promise<{ ok: boolean }> {
+    return this.piBridge.setThinkingLevel(req.sessionId, req.level);
+  }
+
+  piCompact(req: { sessionId: string; customInstructions?: string }): Promise<{ ok: boolean; summary?: string }> {
+    return this.piBridge.compact(req.sessionId, req.customInstructions);
+  }
+
+  piRunBash(req: {
+    sessionId: string;
+    command: string;
+    excludeFromContext?: boolean;
+  }): Promise<PiBashResult> {
+    return this.piBridge.runBash(req.sessionId, req.command, req.excludeFromContext);
+  }
+
+  piAbortBash(sessionId: string): Promise<{ ok: boolean }> {
+    return this.piBridge.abortBash(sessionId);
+  }
+
+  piSetSessionName(req: { sessionId: string; name: string }): Promise<{ ok: boolean }> {
+    return this.piBridge.setSessionName(req.sessionId, req.name);
+  }
+
+  piExportHtml(req: { sessionId: string; outputPath?: string }): Promise<{ path: string }> {
+    return this.piBridge.exportHtml(req.sessionId, req.outputPath);
+  }
+
+  piRespondExtensionUi(req: {
+    sessionId: string;
+    response: PiExtensionUiResponse;
+  }): { ok: boolean } {
+    return this.piBridge.respondExtensionUi(req.sessionId, req.response);
   }
 
   async getSettings(): Promise<SettingsSnapshot> {
@@ -545,6 +636,7 @@ export class RouterDesktopService {
           model: cfg.pi.model ?? '',
           provider: cfg.pi.provider ?? '',
           thinking: cfg.pi.thinking ?? '',
+          approveProjectResources: cfg.pi.approveProjectResources !== false,
         },
         claudeCode: {
           binary: cfg.agent.claudeCode.binary,
@@ -613,6 +705,9 @@ export class RouterDesktopService {
       next.pi.model = req.agents.pi.model?.trim() || undefined;
       next.pi.provider = req.agents.pi.provider?.trim() || undefined;
       next.pi.thinking = (req.agents.pi.thinking?.trim() || undefined) as AppConfig['pi']['thinking'];
+      if (req.agents.pi.approveProjectResources !== undefined) {
+        next.pi.approveProjectResources = req.agents.pi.approveProjectResources;
+      }
     }
     if (req.agents?.claudeCode) {
       if (req.agents.claudeCode.binary !== undefined && req.agents.claudeCode.binary.trim()) {
@@ -825,6 +920,7 @@ export class RouterDesktopService {
   }
 
   dispose(): void {
+    this.piBridge.dispose();
     this.unsubscribeMetrics();
     if (this.syncTimer) {
       clearTimeout(this.syncTimer);

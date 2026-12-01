@@ -1,16 +1,26 @@
 import { CornerDownLeft, FlaskConical, Sparkles, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
-import type { SessionCard, WorkspaceProfile } from '../../shared/ipc-types.js';
+import type { PiCommandInfo, SessionCard, WorkspaceProfile } from '../../shared/ipc-types.js';
 import {
   extractExplicitWorkspaceId,
   getQuickQuery,
   getQuickSuggestions,
   insertQuickSuggestion,
   type Suggestion,
+  type SuggestionCategory,
 } from '../../shared/quick-suggestions.js';
 import type { DryRunResult } from '../store/useRouterStore.js';
 import { RoutingReceiptCard } from './RoutingReceiptCard.js';
+
+const CATEGORY_BADGE: Record<SuggestionCategory, { text: string; className: string }> = {
+  workspace: { text: '项目', className: 'border-indigo-400/30 bg-indigo-500/15 text-indigo-200' },
+  session: { text: '会话', className: 'border-cyan-400/30 bg-cyan-500/15 text-cyan-200' },
+  skill: { text: 'Skill', className: 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200' },
+  prompt: { text: '模板', className: 'border-amber-400/30 bg-amber-500/15 text-amber-200' },
+  extension: { text: '扩展', className: 'border-fuchsia-400/30 bg-fuchsia-500/15 text-fuchsia-200' },
+  builtin: { text: 'Pi指令', className: 'border-zinc-400/25 bg-white/[0.06] text-zinc-300' },
+};
 
 interface CommandComposerProps {
   workspaces: WorkspaceProfile[];
@@ -38,6 +48,7 @@ export function CommandComposer({
   const [dryRun, setDryRun] = useState(false);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [dismissed, setDismissed] = useState(false);
+  const [piCommandsByWs, setPiCommandsByWs] = useState<Record<string, PiCommandInfo[]>>({});
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -63,18 +74,48 @@ export function CommandComposer({
     }
   }, [externalDraft, onConsumeExternalDraft]);
 
-  // 检测光标处 @workspace 或 / / #session 自动补全
+  const explicitWorkspaceId = useMemo(
+    () => extractExplicitWorkspaceId(text, workspaces),
+    [text, workspaces],
+  );
+
+  // 检测光标处 @workspace / #session / /pi-command 自动补全
   const mentionQuery = useMemo(
     () => (dismissed ? null : getQuickQuery(text, caret)),
     [dismissed, text, caret],
   );
 
+  useEffect(() => {
+    if (mentionQuery?.trigger !== '/') return;
+    const cacheKey = explicitWorkspaceId ?? '__global__';
+    if (piCommandsByWs[cacheKey]) return;
+    let active = true;
+    void window.routerDesktop
+      .getPiCommands(explicitWorkspaceId ?? undefined)
+      .then((list) => {
+        if (!active) return;
+        setPiCommandsByWs((prev) => ({ ...prev, [cacheKey]: list }));
+      })
+      .catch(() => {
+        // 扫描失败时静默降级
+      });
+    return () => {
+      active = false;
+    };
+  }, [mentionQuery?.trigger, explicitWorkspaceId, piCommandsByWs]);
+
   const mentionOptions = useMemo<Suggestion[]>(() => {
     if (!mentionQuery) return [];
-    const preferredWorkspaceId =
-      mentionQuery.trigger !== '@' ? extractExplicitWorkspaceId(text, workspaces) : null;
-    return getQuickSuggestions(mentionQuery, workspaces, sessions, preferredWorkspaceId);
-  }, [mentionQuery, text, workspaces, sessions]);
+    const cacheKey = explicitWorkspaceId ?? '__global__';
+    const commands = piCommandsByWs[cacheKey] ?? piCommandsByWs.__global__ ?? [];
+    return getQuickSuggestions(
+      mentionQuery,
+      workspaces,
+      sessions,
+      mentionQuery.trigger !== '@' ? explicitWorkspaceId : null,
+      commands,
+    );
+  }, [mentionQuery, explicitWorkspaceId, piCommandsByWs, workspaces, sessions]);
 
   const activeIdx = Math.min(mentionIdx, Math.max(0, mentionOptions.length - 1));
 
@@ -192,26 +233,36 @@ export function CommandComposer({
               transition={{ duration: 0.14 }}
               className="absolute right-0 bottom-full left-0 z-30 mb-2 overflow-hidden rounded-xl border border-white/[0.12] bg-[#131722]/98 p-1 shadow-2xl shadow-black/70 backdrop-blur-xl"
             >
-              {mentionOptions.map((opt, idx) => (
-                <button
-                  key={opt.token}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === activeIdx}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    applyMention(opt);
-                  }}
-                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                    idx === activeIdx
-                      ? 'bg-indigo-500/20 text-white'
-                      : 'text-zinc-300 hover:bg-white/[0.05]'
-                  }`}
-                >
-                  <span className="shrink-0 font-mono font-semibold text-cyan-300">{opt.label}</span>
-                  <span className="truncate text-[11px] text-zinc-400">{opt.detail}</span>
-                </button>
-              ))}
+              {mentionOptions.map((opt, idx) => {
+                const badge = opt.category ? CATEGORY_BADGE[opt.category] : null;
+                return (
+                  <button
+                    key={`${opt.category ?? 'opt'}-${opt.token}`}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === activeIdx}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyMention(opt);
+                    }}
+                    className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                      idx === activeIdx
+                        ? 'bg-indigo-500/20 text-white'
+                        : 'text-zinc-300 hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    <div className="flex min-w-0 shrink-0 items-center gap-2">
+                      {badge && (
+                        <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}>
+                          {badge.text}
+                        </span>
+                      )}
+                      <span className="font-mono font-semibold text-cyan-300">{opt.label}</span>
+                    </div>
+                    <span className="truncate text-[11px] text-zinc-400">{opt.detail}</span>
+                  </button>
+                );
+              })}
             </motion.div>
           )}
         </AnimatePresence>
@@ -243,7 +294,7 @@ export function CommandComposer({
               }
             }}
             onKeyDown={handleKeyDown}
-            placeholder="输入自然语言需求，支持 @项目名 · / 或 # 选会话与新建（后台真并行，可连续派发）..."
+            placeholder="输入自然语言需求 · @ 选项目 · # 选会话/新建 · / 调用 Pi 技能与指令..."
             className="ra-scroll ra-composer-input resize-none bg-transparent px-4 pt-2.5 pb-1.5 text-[13.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
           />
 
@@ -269,9 +320,9 @@ export function CommandComposer({
                 </span>
               ) : (
                 <span className="hidden sm:inline">
-                  输入 <code className="font-mono text-zinc-400">@</code> 指定项目，
-                  <code className="font-mono text-zinc-400">/</code> 或{' '}
-                  <code className="font-mono text-zinc-400">#</code> 指定会话
+                  <code className="font-mono text-zinc-400">@</code> 项目 ·{' '}
+                  <code className="font-mono text-zinc-400">#</code> 会话 ·{' '}
+                  <code className="font-mono text-zinc-400">/</code> Pi 技能/指令
                 </span>
               )}
             </div>

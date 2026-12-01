@@ -73,4 +73,14 @@ describe('explicit-parser (Layer 0)', () => {
     expect(r2.continueRecent).toBe(true);
     expect(r2.hasDeicticReference).toBe(true);
   });
+
+  it('hoists inline /skill:name command to the start of cleanedPrompt', () => {
+    const res = parseExplicitSignals(
+      '@fingerprint 帮我用 /skill:grill-me 梳理认证设计',
+      workspaces,
+      sessions,
+    );
+    expect(res.explicitWorkspace?.id).toBe('api-fingerprint-console');
+    expect(res.cleanedPrompt).toBe('/skill:grill-me 帮我用 梳理认证设计');
+  });
 });

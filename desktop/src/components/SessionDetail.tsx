@@ -21,6 +21,7 @@ import type {
 } from '../../shared/ipc-types.js';
 import { formatDuration, formatRelativeTime } from '../lib/format.js';
 import { MarkdownView } from './MarkdownView.js';
+import { PiSessionConsole } from './PiSessionConsole.js';
 import { RoutingReceiptCard } from './RoutingReceiptCard.js';
 import { ToolTimeline } from './ToolTimeline.js';
 
@@ -34,6 +35,7 @@ interface SessionDetailProps {
   onAttach: (sessionId: string) => void;
   onArchive: (sessionId: string) => void;
   onFixJob: (job: JobRecord) => void;
+  onNotice?: (tone: 'info' | 'success' | 'error', message: string) => void;
 }
 
 export function SessionDetail({
@@ -46,6 +48,7 @@ export function SessionDetail({
   onAttach,
   onArchive,
   onFixJob,
+  onNotice,
 }: SessionDetailProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [pinnedBottom, setPinnedBottom] = useState(true);
@@ -86,6 +89,18 @@ export function SessionDetail({
       <div className="flex flex-1 items-center justify-center text-xs text-zinc-500">
         请在左侧选择一个会话查看完整对话与工具执行记录。
       </div>
+    );
+  }
+
+  if (session.adapter === 'pi') {
+    return (
+      <PiSessionConsole
+        session={session}
+        workspace={workspace}
+        onAttach={onAttach}
+        onArchive={onArchive}
+        onNotice={onNotice}
+      />
     );
   }
 

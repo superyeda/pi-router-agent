@@ -11,6 +11,7 @@ import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import type {
   DesktopEvent,
   PendingClarification,
+  PiCommandInfo,
   RoutingCandidate,
   SessionCard,
   WorkspaceProfile,
@@ -21,8 +22,18 @@ import {
   getQuickSuggestions,
   insertQuickSuggestion,
   type Suggestion,
+  type SuggestionCategory,
 } from '../shared/quick-suggestions.js';
 import { getActionLabel } from './lib/format.js';
+
+const QUICK_BADGE: Record<SuggestionCategory, string> = {
+  workspace: '项目',
+  session: '会话',
+  skill: 'Skill',
+  prompt: '模板',
+  extension: '扩展',
+  builtin: 'Pi',
+};
 
 interface QuickReceipt {
   workspaceId: string;
@@ -43,14 +54,37 @@ export function QuickLaunchApp() {
   const [caret, setCaret] = useState(0);
   const [selected, setSelected] = useState(0);
   const [dismissed, setDismissed] = useState(false);
+  const [piCommandsByWs, setPiCommandsByWs] = useState<Record<string, PiCommandInfo[]>>({});
   const inputRef = useRef<HTMLInputElement | null>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const explicitWorkspaceId = extractExplicitWorkspaceId(text, workspaces);
   const query = !routing && !clarify && !receipt && !dismissed ? getQuickQuery(text, caret) : null;
-  const preferredWorkspaceId = query && query.trigger !== '@' ? extractExplicitWorkspaceId(text, workspaces) : null;
-  const suggestions = query ? getQuickSuggestions(query, workspaces, sessions, preferredWorkspaceId) : [];
+  const preferredWorkspaceId = query && query.trigger !== '@' ? explicitWorkspaceId : null;
+  const piCommands =
+    piCommandsByWs[explicitWorkspaceId ?? '__global__'] ?? piCommandsByWs.__global__ ?? [];
+  const suggestions = query
+    ? getQuickSuggestions(query, workspaces, sessions, preferredWorkspaceId, piCommands)
+    : [];
   const activeIndex = Math.min(selected, suggestions.length - 1);
   const menuOpen = suggestions.length > 0;
+
+  useEffect(() => {
+    if (query?.trigger !== '/') return;
+    const key = explicitWorkspaceId ?? '__global__';
+    if (piCommandsByWs[key]) return;
+    let active = true;
+    void window.routerDesktop
+      .getPiCommands(explicitWorkspaceId ?? undefined)
+      .then((list) => {
+        if (!active) return;
+        setPiCommandsByWs((prev) => ({ ...prev, [key]: list }));
+      })
+      .catch(() => { /* ignore */ });
+    return () => {
+      active = false;
+    };
+  }, [query?.trigger, explicitWorkspaceId, piCommandsByWs]);
 
   // 根据当前展开内容动态平滑调整悬浮窗高度
   useEffect(() => {
@@ -263,7 +297,7 @@ export function QuickLaunchApp() {
                 }
               }}
               onKeyDown={handleKeyDown}
-              placeholder="输入需求，@ 选项目 · / 或 # 选会话"
+              placeholder="输入需求 · @ 选项目 · # 选会话 · / 调用 Pi 技能与指令"
               className="min-w-0 flex-1 bg-transparent text-[15px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
             />
 
@@ -295,16 +329,21 @@ export function QuickLaunchApp() {
             <div id="quick-suggestions" role="listbox" aria-label="派发候选" className="shrink-0 border-t border-white/[0.08] px-2 py-1">
               {suggestions.map((option, index) => (
                 <div
-                  key={option.token}
+                  key={`${option.category ?? 'opt'}-${option.token}`}
                   id={`quick-option-${index}`}
                   role="option"
                   aria-selected={index === activeIndex}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => applySuggestion(option)}
-                  className={`flex h-[34px] cursor-pointer items-center gap-3 rounded-lg px-2 text-xs ${
+                  className={`flex h-[34px] cursor-pointer items-center gap-2.5 rounded-lg px-2 text-xs ${
                     index === activeIndex ? 'bg-indigo-500/20' : 'hover:bg-white/[0.06]'
                   }`}
                 >
+                  {option.category && (
+                    <span className="shrink-0 rounded border border-white/10 bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-300">
+                      {QUICK_BADGE[option.category]}
+                    </span>
+                  )}
                   <span className="shrink-0 font-mono font-medium text-cyan-300">{option.label}</span>
                   <span className="truncate text-zinc-400">{option.detail}</span>
                 </div>

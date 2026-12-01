@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentAdapter, AgentRunRequest } from '../src/adapters/types.js';
-import { RouterDispatcher } from '../src/app/dispatcher.js';
+import { buildCarryOverPrompt, RouterDispatcher } from '../src/app/dispatcher.js';
 import { AppConfigSchema, loadConfig } from '../src/config/config.js';
 import type { RouterLlmClient } from '../src/router/llm-client.js';
 import { AuditRepo } from '../src/store/audit-repo.js';
@@ -188,5 +188,27 @@ describe('RouterDispatcher end-to-end orchestration', () => {
     expect(loadConfig(configPath).workspaces).not.toContain(path.resolve(extraDir));
 
     db.close();
+  });
+
+  it('keeps leading slash skill/command at the start of carry_over prompt', () => {
+    const carried = buildCarryOverPrompt(
+      {
+        id: 's01',
+        seq: 1,
+        externalSessionId: 'ext-1',
+        adapter: 'pi',
+        workspaceId: 'payment-api',
+        title: '支付模块重构',
+        summary: '已梳理 Stripe 回调逻辑',
+        touchedModules: ['src/stripe.ts'],
+        status: 'active',
+        runState: 'idle',
+        turnCount: 12,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        lastActiveAt: '2026-01-01T00:00:00.000Z',
+      },
+      '/skill:grill-me 继续校验幂等键设计',
+    );
+    expect(carried.startsWith('/skill:grill-me 继续校验幂等键设计\n\n[前情摘要')).toBe(true);
   });
 });

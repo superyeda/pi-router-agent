@@ -76,6 +76,8 @@ export function createRuntime(options?: CreateRuntimeOptions): RouterRuntime {
     dispatcher,
     reloadConfig(nextConfig?: AppConfig): AppConfig {
       const reloaded = nextConfig ?? loadConfig(configPath);
+      const prevAdapters = adapters;
+      void prevAdapters.disposeAll();
       llmClient = createRouterLlmClient(reloaded);
       adapters = createAdapterRegistry(reloaded);
       adapter = adapters.getDefault();
@@ -83,6 +85,7 @@ export function createRuntime(options?: CreateRuntimeOptions): RouterRuntime {
       return config;
     },
     close() {
+      void adapters.disposeAll();
       db.close();
     },
   };

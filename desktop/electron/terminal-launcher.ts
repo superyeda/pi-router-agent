@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import { promisify } from 'node:util';
 import {
   type AgentAttachSpec,
-  type AppConfig,
   buildPiAttachArgs,
 } from 'pi-router-agent/core';
 
@@ -32,12 +31,12 @@ export function escapeAppleScriptString(value: string): string {
 
 export function buildAttachShellCommand(spec: AgentAttachSpec): string;
 export function buildAttachShellCommand(
-  piConfig: AppConfig['pi'],
+  piConfig: Parameters<typeof buildPiAttachArgs>[0],
   cwd: string,
   externalSessionId: string,
 ): string;
 export function buildAttachShellCommand(
-  specOrPiConfig: AgentAttachSpec | AppConfig['pi'],
+  specOrPiConfig: AgentAttachSpec | Parameters<typeof buildPiAttachArgs>[0],
   cwd?: string,
   externalSessionId?: string,
 ): string {
@@ -86,7 +85,7 @@ export function detectPreferredTerminal(): SupportedTerminal {
  */
 export async function launchTerminalAttach(params: {
   spec?: AgentAttachSpec;
-  piConfig?: AppConfig['pi'];
+  piConfig?: Parameters<typeof buildPiAttachArgs>[0];
   cwd?: string;
   externalSessionId?: string;
   terminal?: SupportedTerminal;

@@ -51,6 +51,12 @@ export class AdapterRegistry {
   list(): AgentAdapter[] {
     return BUILTIN_AGENT_TYPES.map((name) => this.map.get(name)!);
   }
+
+  async disposeAll(): Promise<void> {
+    await Promise.allSettled(
+      this.list().map((adapter) => Promise.resolve(adapter.dispose?.())),
+    );
+  }
 }
 
 export function createAdapterRegistry(config: AppConfig): AdapterRegistry {

@@ -46,6 +46,7 @@ const SaveSettingsSchema = z.object({
           model: z.string().optional(),
           provider: z.string().optional(),
           thinking: z.string().optional(),
+          approveProjectResources: z.boolean().optional(),
         })
         .optional(),
       claudeCode: z
@@ -111,6 +112,12 @@ const TestConnectionSchema = z
     secretKeyName: z.string().optional(),
   })
   .optional();
+
+const PiExtensionUiResponseSchema = z.union([
+  z.object({ type: z.literal('extension_ui_response'), id: z.string().min(1), value: z.string() }),
+  z.object({ type: z.literal('extension_ui_response'), id: z.string().min(1), confirmed: z.boolean() }),
+  z.object({ type: z.literal('extension_ui_response'), id: z.string().min(1), cancelled: z.literal(true) }),
+]);
 
 const TestDecisionConnectionSchema = z
   .object({
@@ -219,6 +226,125 @@ export function registerIpcHandlers(
   ipcMain.handle('ra:attachSession', (_evt, rawSessionId: unknown) => {
     const sessionId = z.string().min(1).max(64).parse(rawSessionId);
     return service.attachSession(sessionId);
+  });
+
+  ipcMain.handle('ra:getPiCommands', (_evt, rawWorkspaceId?: unknown) => {
+    const workspaceId =
+      typeof rawWorkspaceId === 'string' && rawWorkspaceId.trim() ? rawWorkspaceId.trim() : undefined;
+    return service.getPiCommands(workspaceId);
+  });
+
+  ipcMain.handle('ra:piConnectSession', (_evt, rawSessionId: unknown) => {
+    const sessionId = z.string().min(1).max(64).parse(rawSessionId);
+    return service.piConnectSession(sessionId);
+  });
+
+  ipcMain.handle('ra:piDisconnectSession', (_evt, rawSessionId: unknown) => {
+    const sessionId = z.string().min(1).max(64).parse(rawSessionId);
+    return service.piDisconnectSession(sessionId);
+  });
+
+  ipcMain.handle('ra:piRefreshSession', (_evt, rawSessionId: unknown) => {
+    const sessionId = z.string().min(1).max(64).parse(rawSessionId);
+    return service.piRefreshSession(sessionId);
+  });
+
+  ipcMain.handle('ra:piSendInput', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        input: z.string().min(1).max(100_000),
+        mode: z.enum(['prompt', 'steer', 'followUp']).optional(),
+      })
+      .parse(raw);
+    return service.piSendInput(req);
+  });
+
+  ipcMain.handle('ra:piAbort', (_evt, rawSessionId: unknown) => {
+    const sessionId = z.string().min(1).max(64).parse(rawSessionId);
+    return service.piAbort(sessionId);
+  });
+
+  ipcMain.handle('ra:piClearQueue', (_evt, rawSessionId: unknown) => {
+    const sessionId = z.string().min(1).max(64).parse(rawSessionId);
+    return service.piClearQueue(sessionId);
+  });
+
+  ipcMain.handle('ra:piSetModel', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        provider: z.string().min(1),
+        modelId: z.string().min(1),
+      })
+      .parse(raw);
+    return service.piSetModel(req);
+  });
+
+  ipcMain.handle('ra:piSetThinkingLevel', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        level: z.string().min(1),
+      })
+      .parse(raw);
+    return service.piSetThinkingLevel(req);
+  });
+
+  ipcMain.handle('ra:piCompact', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        customInstructions: z.string().optional(),
+      })
+      .parse(raw);
+    return service.piCompact(req);
+  });
+
+  ipcMain.handle('ra:piRunBash', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        command: z.string().min(1).max(20_000),
+        excludeFromContext: z.boolean().optional(),
+      })
+      .parse(raw);
+    return service.piRunBash(req);
+  });
+
+  ipcMain.handle('ra:piAbortBash', (_evt, rawSessionId: unknown) => {
+    const sessionId = z.string().min(1).max(64).parse(rawSessionId);
+    return service.piAbortBash(sessionId);
+  });
+
+  ipcMain.handle('ra:piSetSessionName', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        name: z.string().min(1).max(200),
+      })
+      .parse(raw);
+    return service.piSetSessionName(req);
+  });
+
+  ipcMain.handle('ra:piExportHtml', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        outputPath: z.string().optional(),
+      })
+      .parse(raw);
+    return service.piExportHtml(req);
+  });
+
+  ipcMain.handle('ra:piRespondExtensionUi', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        response: PiExtensionUiResponseSchema,
+      })
+      .parse(raw);
+    return service.piRespondExtensionUi(req);
   });
 
   ipcMain.handle('ra:runDoctor', (_evt, rawOpts?: unknown) => {

@@ -162,6 +162,7 @@ export function SettingsModal({
   const [defaultAgent, setDefaultAgent] = useState<AgentAdapterName>('pi');
   const [piBinary, setPiBinary] = useState('pi');
   const [piModel, setPiModel] = useState('');
+  const [piApproveProjectResources, setPiApproveProjectResources] = useState(true);
   const [claudeBinary, setClaudeBinary] = useState('claude');
   const [claudeModel, setClaudeModel] = useState('');
   const [claudePerm, setClaudePerm] = useState('acceptEdits');
@@ -197,6 +198,7 @@ export function SettingsModal({
     setDefaultAgent(data.defaultAgent);
     setPiBinary(data.agents.pi.binary);
     setPiModel(data.agents.pi.model);
+    setPiApproveProjectResources(data.agents.pi.approveProjectResources);
     setClaudeBinary(data.agents.claudeCode.binary);
     setClaudeModel(data.agents.claudeCode.model);
     setClaudePerm(data.agents.claudeCode.permissionMode);
@@ -327,7 +329,11 @@ export function SettingsModal({
       const payload: SaveSettingsRequest = {
         defaultAgent,
         agents: {
-          pi: { binary: piBinary, model: piModel },
+          pi: {
+            binary: piBinary,
+            model: piModel,
+            approveProjectResources: piApproveProjectResources,
+          },
           claudeCode: { binary: claudeBinary, model: claudeModel, permissionMode: claudePerm },
           codex: { binary: codexBinary, model: codexModel, sandbox: codexSandbox },
           geminiCli: { binary: geminiBinary, model: geminiModel, approvalMode: geminiApproval },
@@ -509,23 +515,35 @@ export function SettingsModal({
                   </div>
 
                   {defaultAgent === 'pi' && (
-                    <div className="grid grid-cols-2 gap-3">
-                      <label className="space-y-1">
-                        <span className="text-zinc-400">可执行文件</span>
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="space-y-1">
+                          <span className="text-zinc-400">可执行文件</span>
+                          <input
+                            value={piBinary}
+                            onChange={(e) => setPiBinary(e.target.value)}
+                            className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-zinc-100"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-zinc-400">指定模型（留空用默认）</span>
+                          <input
+                            value={piModel}
+                            onChange={(e) => setPiModel(e.target.value)}
+                            placeholder="留空继承 pi 默认"
+                            className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-zinc-100"
+                          />
+                        </label>
+                      </div>
+
+                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-white/[0.06] bg-black/25 px-3 py-2 text-[11.5px] text-zinc-300">
                         <input
-                          value={piBinary}
-                          onChange={(e) => setPiBinary(e.target.value)}
-                          className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-zinc-100"
+                          type="checkbox"
+                          checked={piApproveProjectResources}
+                          onChange={(e) => setPiApproveProjectResources(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-indigo-500"
                         />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-zinc-400">指定模型（留空用默认）</span>
-                        <input
-                          value={piModel}
-                          onChange={(e) => setPiModel(e.target.value)}
-                          placeholder="留空继承 pi 默认"
-                          className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-zinc-100"
-                        />
+                        <span>自动信任受管工作区的项目级 Skills / Prompts / Extensions（传递 --approve）</span>
                       </label>
                     </div>
                   )}

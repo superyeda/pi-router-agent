@@ -106,6 +106,17 @@ export function parseExplicitSignals(
     forceNew = true;
   }
 
+  // 若行内存在 /skill:<name>，将其提升到句首以确保 Pi CLI/RPC 能识别并展开该技能
+  const inlineSkillMatch = /(?:^|\s)(\/skill:[a-z0-9][a-z0-9_-]*)(?=\s|$)/i.exec(working);
+  if (inlineSkillMatch?.[1]) {
+    const skillToken = inlineSkillMatch[1];
+    const startsWithSkill = working.toLowerCase().startsWith(skillToken.toLowerCase());
+    if (!startsWithSkill) {
+      const rest = working.replace(inlineSkillMatch[0], ' ').replace(/\s{2,}/g, ' ').trim();
+      working = rest ? `${skillToken} ${rest}` : skillToken;
+    }
+  }
+
   const continueRecent = CONTINUE_RECENT_PATTERNS.some((re) => re.test(working));
   const hasDeicticReference =
     continueRecent || DEICTIC_PATTERNS.some((re) => re.test(working));

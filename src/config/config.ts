@@ -22,6 +22,8 @@ export const PiConfigSchema = z.object({
   thinking: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
   sessionDir: z.string().min(1).optional(),
   extraArgs: z.array(z.string()).default([]),
+  approveProjectResources: z.boolean().default(true),
+  rpcIdleTimeoutMs: z.number().int().nonnegative().default(180_000),
 });
 
 export const ClaudeCodeConfigSchema = z.object({

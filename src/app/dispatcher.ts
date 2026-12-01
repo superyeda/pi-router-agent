@@ -58,16 +58,27 @@ export function buildCarryOverPrompt(source: SessionCard, newPrompt: string): st
     source.touchedModules.length > 0
       ? `涉及模块: ${source.touchedModules.join(', ')}`
       : '';
-  return [
+  const summarySection = [
     `[前情摘要（延续自已归档会话 #${source.id}: ${source.title}）]`,
     source.summary || '（无历史摘要）',
     modulesLine,
-    '',
-    '[本轮需求]',
-    newPrompt,
   ]
     .filter(Boolean)
     .join('\n');
+
+  const trimmedPrompt = newPrompt.trim();
+  const cmdMatch = /^(\/[a-zA-Z0-9:_-]+)(?:\s+([\s\S]*))?$/.exec(trimmedPrompt);
+  if (cmdMatch?.[1]) {
+    const cmdLine = cmdMatch[2]?.trim() ? `${cmdMatch[1]} ${cmdMatch[2].trim()}` : cmdMatch[1];
+    return `${cmdLine}\n\n${summarySection}`;
+  }
+
+  return [
+    summarySection,
+    '',
+    '[本轮需求]',
+    newPrompt,
+  ].join('\n');
 }
 
 export class RouterDispatcher {

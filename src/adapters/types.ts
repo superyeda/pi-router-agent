@@ -36,4 +36,5 @@ export interface AgentAdapter {
   attach(cwd: string, externalSessionId: string): Promise<number>;
   buildAttachSpec?(cwd: string, externalSessionId: string): AgentAttachSpec;
   healthCheck(): Promise<{ ok: boolean; detail: string }>;
+  dispose?(): void | Promise<void>;
 }

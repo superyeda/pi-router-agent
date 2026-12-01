@@ -188,6 +188,7 @@ export function App() {
                 onAttach={(id) => void attachSession(id)}
                 onArchive={(id) => void archiveSession(id)}
                 onFixJob={(job) => setFixingJob(job)}
+                onNotice={(tone, message) => pushToast(tone, message)}
               />
             )}
 
@@ -215,17 +216,19 @@ export function App() {
               onResolve={(id, cand) => void resolveClarification(id, cand)}
             />
 
-            {/* 底部常驻指挥输入框 */}
-            <CommandComposer
-              workspaces={state.workspaces}
-              sessions={state.sessions}
-              routingInFlight={state.routingInFlight}
-              externalDraft={draftPrefix}
-              onConsumeExternalDraft={() => setDraftPrefix(null)}
-              dryRunResult={state.dryRunResult}
-              onClearDryRun={clearDryRun}
-              onSubmit={submitPrompt}
-            />
+            {/* 底部常驻指挥输入框（进入 Pi 原生会话控制台时隐藏，由 Pi 控制台独占交互） */}
+            {!(activeView === 'session' && selectedSession?.adapter === 'pi') && (
+              <CommandComposer
+                workspaces={state.workspaces}
+                sessions={state.sessions}
+                routingInFlight={state.routingInFlight}
+                externalDraft={draftPrefix}
+                onConsumeExternalDraft={() => setDraftPrefix(null)}
+                dryRunResult={state.dryRunResult}
+                onClearDryRun={clearDryRun}
+                onSubmit={submitPrompt}
+              />
+            )}
           </main>
         </div>
 
