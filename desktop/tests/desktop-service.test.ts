@@ -18,6 +18,7 @@ import {
 } from 'pi-router-agent/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RouterDesktopService } from '../electron/desktop-service.js';
+import { formatCompactionError } from '../electron/pi-session-bridge.js';
 import type { DesktopEvent } from '../shared/ipc-types.js';
 
 function createMockRuntime(tmpDir: string, llmOutput: Record<string, unknown>) {
@@ -364,6 +365,87 @@ describe('RouterDesktopService', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+
+    service.dispose();
+  });
+
+  it('lists workspace files for @ autocomplete (skipping .git/node_modules) and handles compaction errors gracefully', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-desktop-files-'));
+    tmpDirs.push(tmp);
+    const runtime = createMockRuntime(tmp, {});
+    const wsPath = runtime.workspaceRepo.listAll()[0]!.path;
+
+    fs.mkdirSync(path.join(wsPath, 'src', 'auth'), { recursive: true });
+    fs.mkdirSync(path.join(wsPath, 'node_modules', 'pkg'), { recursive: true });
+    fs.mkdirSync(path.join(wsPath, '.git', 'objects'), { recursive: true });
+    fs.writeFileSync(path.join(wsPath, 'README.md'), '# Demo');
+    fs.writeFileSync(path.join(wsPath, 'src', 'auth', 'jwt-helper.ts'), 'export {};');
+    fs.writeFileSync(path.join(wsPath, 'node_modules', 'pkg', 'index.js'), '');
+    fs.writeFileSync(path.join(wsPath, '.git', 'HEAD'), 'ref: refs/heads/main');
+
+    const sess = runtime.sessionRepo.create({
+      workspaceId: 'demo-app',
+      title: '测试文件引用与压缩',
+      adapter: 'pi',
+    });
+
+    const service = new RouterDesktopService(
+      runtime,
+      { onEvent: () => {} },
+      {
+        dbPath: ':memory:',
+        logsDir: path.join(tmp, 'logs'),
+        enableExternalDbWatch: false,
+      },
+    );
+
+    const topFiles = service.piListFiles({ sessionId: sess.id, query: '' });
+    expect(topFiles.map((f) => f.path)).toEqual(['src', 'README.md']);
+
+    const fuzzyFiles = service.piListFiles({ sessionId: sess.id, query: 'jwt' });
+    expect(fuzzyFiles.map((f) => f.path)).toEqual(['src/auth/jwt-helper.ts']);
+    expect(
+      service.piListFiles({ sessionId: sess.id, query: 'pkg' }).some((f) => f.path.includes('node_modules')),
+    ).toBe(false);
+
+    // 验证 compact 错误人性化格式化与 piCompact 不抛异常
+    expect(formatCompactionError(new Error('Compaction failed: Nothing to compact (session too small)'))).toEqual({
+      skipped: true,
+      message: '当前会话内容较少，暂无需压缩上下文',
+    });
+    expect(formatCompactionError(new Error('Already compacted'))).toEqual({
+      skipped: true,
+      message: '当前会话刚刚已压缩，暂无需重复压缩',
+    });
+
+    // 注入 mock 已连接客户端验证 piCompact 返回结构化对象而非 throw
+    const bridge = (service as unknown as { piBridge: { entries: Map<string, unknown> } }).piBridge;
+    bridge.entries.set(sess.id, {
+      sessionId: sess.id,
+      externalSessionId: sess.externalSessionId,
+      workspaceId: sess.workspaceId,
+      cwd: wsPath,
+      client: {
+        isAlive: true,
+        compact: async () => {
+          throw new Error('Compaction failed: Nothing to compact (session too small)');
+        },
+        setUiHandlerActive: () => {},
+      },
+      unsubscribe: () => {},
+      statusEntries: {},
+      widgets: {},
+      queuedSteering: [],
+      queuedFollowUp: [],
+      pinned: false,
+    });
+
+    const compactRes = await service.piCompact({ sessionId: sess.id });
+    expect(compactRes).toEqual({
+      ok: false,
+      skipped: true,
+      message: '当前会话内容较少，暂无需压缩上下文',
+    });
 
     service.dispose();
   });

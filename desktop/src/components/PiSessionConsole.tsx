@@ -10,6 +10,8 @@ import {
   CornerDownLeft,
   Cpu,
   Download,
+  FileCode2,
+  Folder,
   FolderGit2,
   Loader2,
   Minimize2,
@@ -21,7 +23,6 @@ import {
   Terminal,
   Trash2,
   Wrench,
-  X,
   Zap,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -35,6 +36,7 @@ import type {
   PiModelInfo,
   PiSessionSnapshot,
   SessionCard,
+  WorkspaceFileSuggestion,
   WorkspaceProfile,
 } from '../../shared/ipc-types.js';
 import { getQuickQuery, insertQuickSuggestion, type Suggestion } from '../../shared/quick-suggestions.js';
@@ -101,6 +103,46 @@ function formatCompactTokens(n: number | null | undefined): string {
   if (n === null || n === undefined) return '0';
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k`;
   return String(n);
+}
+
+function formatContextPercent(percent: number | null | undefined): string | null {
+  if (percent === null || percent === undefined || Number.isNaN(percent)) return null;
+  if (percent < 10) return `${Number(percent.toFixed(1))}%`;
+  return `${Math.round(percent)}%`;
+}
+
+interface AtFileQuery {
+  query: string;
+  start: number;
+  end: number;
+  quoted: boolean;
+}
+
+function extractAtFileQuery(text: string, caret: number): AtFileQuery | null {
+  const before = text.slice(0, caret);
+  const quotedMatch = /(?:^|\s)(@"([^"\n]*))$/.exec(before);
+  if (quotedMatch) {
+    const start = caret - quotedMatch[1]!.length;
+    const afterTail = text.slice(caret).match(/^[^\s"]*"?/)?.[0].length ?? 0;
+    return {
+      query: quotedMatch[2] ?? '',
+      start,
+      end: caret + afterTail,
+      quoted: true,
+    };
+  }
+  const plainMatch = /(?:^|\s)(@([^\s@]*))$/.exec(before);
+  if (plainMatch) {
+    const start = caret - plainMatch[1]!.length;
+    const afterTail = text.slice(caret).match(/^\S*/)?.[0].length ?? 0;
+    return {
+      query: plainMatch[2] ?? '',
+      start,
+      end: caret + afterTail,
+      quoted: false,
+    };
+  }
+  return null;
 }
 
 function parseExpandedSkillMessage(text: string): {
@@ -344,10 +386,13 @@ export function PiSessionConsole({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(session.title);
   const [compactingManual, setCompactingManual] = useState(false);
+  const [fileSuggestions, setFileSuggestions] = useState<WorkspaceFileSuggestion[]>([]);
 
   const [pinnedBottom, setPinnedBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const manualCompactRef = useRef(false);
+  const fileReqSeqRef = useRef(0);
 
   const connect = useCallback(async () => {
     setLoading(true);
@@ -499,12 +544,24 @@ export function PiSessionConsole({
           break;
 
         case 'compaction_start':
-          onNotice?.('info', 'Pi 正在压缩上下文...');
+          if (!manualCompactRef.current) {
+            onNotice?.('info', 'Pi 正在压缩上下文...');
+          }
           break;
 
         case 'compaction_end':
-          if (e.errorMessage) onNotice?.('error', `压缩失败：${e.errorMessage}`);
-          else if (!e.aborted) onNotice?.('success', 'Pi 上下文压缩完成');
+          if (manualCompactRef.current) break;
+          if (e.errorMessage) {
+            if (/nothing to compact/i.test(e.errorMessage)) {
+              onNotice?.('info', '当前会话内容较少，暂无需压缩上下文');
+            } else if (/already compacted/i.test(e.errorMessage)) {
+              onNotice?.('info', '当前会话刚刚已压缩，暂无需重复压缩');
+            } else {
+              onNotice?.('error', `压缩失败：${e.errorMessage}`);
+            }
+          } else if (!e.aborted) {
+            onNotice?.('success', 'Pi 上下文压缩完成');
+          }
           break;
 
         case 'auto_retry_start':
@@ -617,12 +674,37 @@ export function PiSessionConsole({
     return map;
   }, [snapshot?.messages]);
 
-  // `/` 自动补全仅从当前会话的 Pi 命令中检索
+  // `/` 自动补全（Pi 指令）与 `@` 自动补全（工作区文件/目录）
   const slashQuery = useMemo(() => {
     if (menuDismissed) return null;
     const q = getQuickQuery(input, caret);
     return q?.trigger === '/' ? q : null;
   }, [menuDismissed, input, caret]);
+
+  const atFileQuery = useMemo(() => {
+    if (menuDismissed || slashQuery) return null;
+    return extractAtFileQuery(input, caret);
+  }, [menuDismissed, slashQuery, input, caret]);
+
+  useEffect(() => {
+    if (!atFileQuery) {
+      setFileSuggestions([]);
+      return;
+    }
+    const seq = ++fileReqSeqRef.current;
+    void window.routerDesktop
+      .piListFiles({ sessionId: session.id, query: atFileQuery.query, limit: 15 })
+      .then((list) => {
+        if (fileReqSeqRef.current === seq) {
+          setFileSuggestions(list);
+        }
+      })
+      .catch(() => {
+        if (fileReqSeqRef.current === seq) {
+          setFileSuggestions([]);
+        }
+      });
+  }, [atFileQuery, session.id]);
 
   const slashOptions = useMemo<Array<Suggestion & { commandInfo: PiCommandInfo }>>(() => {
     if (!slashQuery || !snapshot) return [];
@@ -651,7 +733,15 @@ export function PiSessionConsole({
       }));
   }, [slashQuery, snapshot]);
 
-  const activeMenuIdx = Math.min(menuIdx, Math.max(0, slashOptions.length - 1));
+  const activePopupKind: 'slash' | 'file' | null =
+    slashOptions.length > 0 ? 'slash' : fileSuggestions.length > 0 && atFileQuery ? 'file' : null;
+  const popupLength =
+    activePopupKind === 'slash'
+      ? slashOptions.length
+      : activePopupKind === 'file'
+        ? fileSuggestions.length
+        : 0;
+  const activeMenuIdx = Math.min(menuIdx, Math.max(0, popupLength - 1));
 
   const applyCommandOption = (opt: Suggestion) => {
     if (!slashQuery) return;
@@ -663,6 +753,36 @@ export function PiSessionConsole({
     requestAnimationFrame(() => {
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(next.caret, next.caret);
+    });
+  };
+
+  const applyFileOption = (item: WorkspaceFileSuggestion) => {
+    if (!atFileQuery) return;
+    const hasSpace = item.path.includes(' ');
+    const prefix = input.slice(0, atFileQuery.start);
+    const tail = input.slice(atFileQuery.end);
+
+    let inserted: string;
+    let shouldClose: boolean;
+    if (item.isDirectory) {
+      inserted = hasSpace || atFileQuery.quoted ? `@"${item.path}/` : `@${item.path}/`;
+      shouldClose = false;
+    } else {
+      inserted = hasSpace ? `@"${item.path}" ` : `@${item.path} `;
+      shouldClose = true;
+    }
+
+    const nextTail = shouldClose && tail.startsWith(' ') ? tail.slice(1) : tail;
+    const nextText = `${prefix}${inserted}${nextTail}`;
+    const nextCaret = prefix.length + inserted.length;
+
+    setInput(nextText);
+    setCaret(nextCaret);
+    setMenuIdx(0);
+    setMenuDismissed(shouldClose);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(nextCaret, nextCaret);
     });
   };
 
@@ -698,21 +818,26 @@ export function PiSessionConsole({
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
-    if (slashOptions.length > 0) {
+    if (popupLength > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setMenuIdx((activeMenuIdx + 1) % slashOptions.length);
+        setMenuIdx((activeMenuIdx + 1) % popupLength);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setMenuIdx((activeMenuIdx - 1 + slashOptions.length) % slashOptions.length);
+        setMenuIdx((activeMenuIdx - 1 + popupLength) % popupLength);
         return;
       }
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
         e.preventDefault();
-        const picked = slashOptions[activeMenuIdx];
-        if (picked) applyCommandOption(picked);
+        if (activePopupKind === 'slash') {
+          const picked = slashOptions[activeMenuIdx];
+          if (picked) applyCommandOption(picked);
+        } else if (activePopupKind === 'file') {
+          const picked = fileSuggestions[activeMenuIdx];
+          if (picked) applyFileOption(picked);
+        }
         return;
       }
       if (e.key === 'Escape') {
@@ -752,12 +877,22 @@ export function PiSessionConsole({
   };
 
   const handleCompact = async () => {
+    manualCompactRef.current = true;
     setCompactingManual(true);
     try {
-      await window.routerDesktop.piCompact({ sessionId: session.id });
+      const res = await window.routerDesktop.piCompact({ sessionId: session.id });
+      if (res.ok) {
+        onNotice?.('success', 'Pi 上下文压缩完成');
+      } else if (res.skipped) {
+        onNotice?.('info', res.message || '当前会话内容较少，暂无需压缩上下文');
+      } else {
+        onNotice?.('error', res.message || '上下文压缩失败');
+      }
     } catch (err) {
-      onNotice?.('error', err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      onNotice?.('error', msg);
     } finally {
+      manualCompactRef.current = false;
       setCompactingManual(false);
     }
   };
@@ -919,103 +1054,8 @@ export function PiSessionConsole({
             </div>
           </div>
 
-          {/* 右侧 Pi 控制工具条 */}
+          {/* 右侧顶部精简操作条（模型/思考强度/上下文已移至底部控制台工具栏） */}
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* 模型选择下拉 */}
-            <div className="relative">
-              <button
-                type="button"
-                disabled={!snapshot?.connected}
-                onClick={() => setModelPickerOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 font-mono text-[11px] text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50"
-              >
-                <Cpu className="h-3 w-3 text-indigo-300" />
-                <span className="max-w-[170px] truncate">{currentModelLabel}</span>
-                <ChevronDown className="h-3 w-3 text-zinc-400" />
-              </button>
-
-              {modelPickerOpen && (
-                <div className="absolute right-0 z-40 mt-1.5 w-72 rounded-xl border border-white/[0.12] bg-[#131722] p-2 shadow-2xl">
-                  <input
-                    autoFocus
-                    value={modelSearch}
-                    onChange={(e) => setModelSearch(e.target.value)}
-                    placeholder="搜索 provider / model..."
-                    className="mb-1.5 w-full rounded-lg border border-white/10 bg-black/50 px-2.5 py-1 text-xs text-zinc-100 focus:outline-none"
-                  />
-                  <div className="ra-scroll max-h-56 space-y-0.5 overflow-y-auto">
-                    {filteredModels.length === 0 ? (
-                      <div className="py-3 text-center text-[11px] text-zinc-500">无匹配模型</div>
-                    ) : (
-                      filteredModels.map((m) => {
-                        const active =
-                          snapshot?.state.model?.provider === m.provider &&
-                          snapshot?.state.model?.id === m.id;
-                        return (
-                          <button
-                            key={`${m.provider}/${m.id}`}
-                            type="button"
-                            onClick={() => void handleSelectModel(m)}
-                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] ${
-                              active
-                                ? 'bg-indigo-500/25 text-white'
-                                : 'text-zinc-300 hover:bg-white/[0.06]'
-                            }`}
-                          >
-                            <span className="truncate font-mono">
-                              {m.provider}/{m.id}
-                            </span>
-                            {active && <Check className="h-3 w-3 shrink-0 text-cyan-300" />}
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Thinking 深度选择 */}
-            <select
-              aria-label="思考深度"
-              disabled={!snapshot?.connected}
-              value={snapshot?.state.thinkingLevel ?? 'medium'}
-              onChange={(e) => void handleChangeThinking(e.target.value)}
-              className="rounded-xl border border-white/[0.1] bg-white/[0.04] px-2 py-1.5 font-mono text-[11px] text-zinc-200 focus:outline-none disabled:opacity-50"
-            >
-              {(snapshot?.availableThinkingLevels ?? ['off', 'low', 'medium', 'high']).map(
-                (lvl) => (
-                  <option key={lvl} value={lvl} className="bg-[#131722]">
-                    thinking: {lvl}
-                  </option>
-                ),
-              )}
-            </select>
-
-            {/* Context 用量 + Compact */}
-            <button
-              type="button"
-              disabled={!snapshot?.connected || isCompacting || isStreaming}
-              onClick={() => void handleCompact()}
-              title={
-                contextUsage
-                  ? `上下文 ${formatCompactTokens(contextUsage.tokens)} / ${formatCompactTokens(contextUsage.contextWindow)}（点击执行 /compact）`
-                  : '压缩上下文 (/compact)'
-              }
-              className="inline-flex items-center gap-1 rounded-xl border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-[11px] text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50"
-            >
-              {isCompacting ? (
-                <Loader2 className="h-3 w-3 animate-spin text-cyan-300" />
-              ) : (
-                <Minimize2 className="h-3 w-3 text-cyan-300" />
-              )}
-              <span className="font-mono">
-                {contextUsage?.percent !== null && contextUsage?.percent !== undefined
-                  ? `${contextUsage.percent}%`
-                  : 'Compact'}
-              </span>
-            </button>
-
             <button
               type="button"
               disabled={!snapshot?.connected}
@@ -1390,53 +1430,85 @@ export function PiSessionConsole({
             </div>
           )}
 
-          {/* `/` Pi 命令自动补全弹出菜单 */}
+          {/* `/` Pi 命令或 `@` 工作区文件自动补全弹出菜单 */}
           <AnimatePresence>
-            {slashOptions.length > 0 && (
+            {activePopupKind && (
               <motion.div
                 role="listbox"
-                aria-label="Pi 指令补全"
+                aria-label={activePopupKind === 'slash' ? 'Pi 指令补全' : '工作区文件引用'}
                 initial={{ opacity: 0, y: 6, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 4, scale: 0.98 }}
                 transition={{ duration: 0.12 }}
                 className="ra-scroll absolute right-0 bottom-full left-0 z-30 mb-2 max-h-64 overflow-y-auto rounded-xl border border-white/[0.12] bg-[#131722]/98 p-1 shadow-2xl shadow-black/75 backdrop-blur-xl"
               >
-                {slashOptions.map((opt, idx) => {
-                  const badge = COMMAND_SOURCE_STYLE[opt.commandInfo.source];
-                  return (
-                    <button
-                      key={`${opt.commandInfo.source}-${opt.token}`}
-                      type="button"
-                      role="option"
-                      aria-selected={idx === activeMenuIdx}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        applyCommandOption(opt);
-                      }}
-                      className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                        idx === activeMenuIdx
-                          ? 'bg-indigo-500/20 text-white'
-                          : 'text-zinc-300 hover:bg-white/[0.05]'
-                      }`}
-                    >
-                      <div className="flex min-w-0 shrink-0 items-center gap-2">
-                        <span
-                          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}
+                {activePopupKind === 'slash'
+                  ? slashOptions.map((opt, idx) => {
+                      const badge = COMMAND_SOURCE_STYLE[opt.commandInfo.source];
+                      return (
+                        <button
+                          key={`${opt.commandInfo.source}-${opt.token}`}
+                          type="button"
+                          role="option"
+                          aria-selected={idx === activeMenuIdx}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            applyCommandOption(opt);
+                          }}
+                          className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                            idx === activeMenuIdx
+                              ? 'bg-indigo-500/20 text-white'
+                              : 'text-zinc-300 hover:bg-white/[0.05]'
+                          }`}
                         >
-                          {badge.text}
-                        </span>
-                        <span className="font-mono font-semibold text-cyan-300">{opt.label}</span>
-                        {opt.commandInfo.argumentHint && (
-                          <span className="font-mono text-[10.5px] text-zinc-500">
-                            {opt.commandInfo.argumentHint}
+                          <div className="flex min-w-0 shrink-0 items-center gap-2">
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${badge.className}`}
+                            >
+                              {badge.text}
+                            </span>
+                            <span className="font-mono font-semibold text-cyan-300">{opt.label}</span>
+                            {opt.commandInfo.argumentHint && (
+                              <span className="font-mono text-[10.5px] text-zinc-500">
+                                {opt.commandInfo.argumentHint}
+                              </span>
+                            )}
+                          </div>
+                          <span className="truncate text-[11px] text-zinc-400">{opt.detail}</span>
+                        </button>
+                      );
+                    })
+                  : fileSuggestions.map((file, idx) => (
+                      <button
+                        key={file.path}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === activeMenuIdx}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyFileOption(file);
+                        }}
+                        className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-left text-xs transition-colors ${
+                          idx === activeMenuIdx
+                            ? 'bg-indigo-500/20 text-white'
+                            : 'text-zinc-300 hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          {file.isDirectory ? (
+                            <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                          ) : (
+                            <FileCode2 className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                          )}
+                          <span className="truncate font-mono text-zinc-100">
+                            {file.isDirectory ? `${file.path}/` : file.path}
                           </span>
-                        )}
-                      </div>
-                      <span className="truncate text-[11px] text-zinc-400">{opt.detail}</span>
-                    </button>
-                  );
-                })}
+                        </div>
+                        <span className="shrink-0 text-[10.5px] text-zinc-500">
+                          {file.isDirectory ? '目录 · 继续选择' : '文件'}
+                        </span>
+                      </button>
+                    ))}
               </motion.div>
             )}
           </AnimatePresence>
@@ -1462,24 +1534,109 @@ export function PiSessionConsole({
                 }
               }}
               onKeyDown={handleKeyDown}
-              placeholder="直接对当前 Pi 会话发送消息 · 输入 / 调用 Skill / 模板 / 内置指令 · ! 执行 Shell..."
+              placeholder="直接对当前 Pi 会话发送消息 · / 调用技能与指令 · @ 引用工作区文件 · ! 执行 Shell..."
               className="ra-scroll max-h-40 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[13.5px] leading-relaxed text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
             />
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] px-3 py-2">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
-                {isShellInput ? (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
+                {/* 模型选择下拉（向上展开） */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    disabled={!snapshot?.connected}
+                    onClick={() => setModelPickerOpen((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2 py-1 font-mono text-[11px] text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50"
+                  >
+                    <Cpu className="h-3 w-3 text-indigo-300" />
+                    <span className="max-w-[165px] truncate">{currentModelLabel}</span>
+                    <ChevronDown className="h-3 w-3 text-zinc-400" />
+                  </button>
+
+                  {modelPickerOpen && (
+                    <div className="absolute bottom-full left-0 z-40 mb-2 w-72 rounded-xl border border-white/[0.12] bg-[#131722] p-2 shadow-2xl">
+                      <input
+                        autoFocus
+                        value={modelSearch}
+                        onChange={(e) => setModelSearch(e.target.value)}
+                        placeholder="搜索 provider / model..."
+                        className="mb-1.5 w-full rounded-lg border border-white/10 bg-black/50 px-2.5 py-1 text-xs text-zinc-100 focus:outline-none"
+                      />
+                      <div className="ra-scroll max-h-56 space-y-0.5 overflow-y-auto">
+                        {filteredModels.length === 0 ? (
+                          <div className="py-3 text-center text-[11px] text-zinc-500">无匹配模型</div>
+                        ) : (
+                          filteredModels.map((m) => {
+                            const active =
+                              snapshot?.state.model?.provider === m.provider &&
+                              snapshot?.state.model?.id === m.id;
+                            return (
+                              <button
+                                key={`${m.provider}/${m.id}`}
+                                type="button"
+                                onClick={() => void handleSelectModel(m)}
+                                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] ${
+                                  active
+                                    ? 'bg-indigo-500/25 text-white'
+                                    : 'text-zinc-300 hover:bg-white/[0.06]'
+                                }`}
+                              >
+                                <span className="truncate font-mono">
+                                  {m.provider}/{m.id}
+                                </span>
+                                {active && <Check className="h-3 w-3 shrink-0 text-cyan-300" />}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Thinking 深度选择 */}
+                <select
+                  aria-label="思考深度"
+                  disabled={!snapshot?.connected}
+                  value={snapshot?.state.thinkingLevel ?? 'medium'}
+                  onChange={(e) => void handleChangeThinking(e.target.value)}
+                  className="rounded-lg border border-white/[0.1] bg-white/[0.04] px-2 py-1 font-mono text-[11px] text-zinc-200 focus:outline-none disabled:opacity-50"
+                >
+                  {(snapshot?.availableThinkingLevels ?? ['off', 'low', 'medium', 'high']).map(
+                    (lvl) => (
+                      <option key={lvl} value={lvl} className="bg-[#131722]">
+                        thinking: {lvl}
+                      </option>
+                    ),
+                  )}
+                </select>
+
+                {/* Context 用量 + 一键压缩 */}
+                <button
+                  type="button"
+                  disabled={!snapshot?.connected || isCompacting || isStreaming}
+                  onClick={() => void handleCompact()}
+                  title={
+                    contextUsage
+                      ? `上下文 ${formatCompactTokens(contextUsage.tokens)} / ${formatCompactTokens(contextUsage.contextWindow)} · 点击执行 /compact 压缩上下文`
+                      : '点击执行 /compact 压缩上下文'
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2 py-1 text-[11px] text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50"
+                >
+                  {isCompacting ? (
+                    <Loader2 className="h-3 w-3 animate-spin text-cyan-300" />
+                  ) : (
+                    <Minimize2 className="h-3 w-3 text-cyan-300" />
+                  )}
+                  <span className="font-mono">
+                    {formatContextPercent(contextUsage?.percent) ?? 'Compact'}
+                  </span>
+                </button>
+
+                {isShellInput && (
                   <span className="inline-flex items-center gap-1 rounded-md border border-cyan-400/35 bg-cyan-500/15 px-2 py-0.5 text-cyan-200">
                     <Terminal className="h-3 w-3" />
-                    {input.trimStart().startsWith('!!')
-                      ? 'Shell（仅执行，不注入上下文）'
-                      : 'Shell（执行并将输出注入上下文）'}
-                  </span>
-                ) : (
-                  <span>
-                    <code className="font-mono text-zinc-300">/</code> 技能与指令 ·{' '}
-                    <code className="font-mono text-zinc-300">!</code> Shell ·{' '}
-                    <code className="font-mono text-zinc-300">Shift+Enter</code> 换行
+                    {input.trimStart().startsWith('!!') ? 'Shell（不入上下文）' : 'Shell'}
                   </span>
                 )}
 
@@ -1543,6 +1700,20 @@ export function PiSessionConsole({
                 </button>
               </div>
             </div>
+          </div>
+
+          <div className="flex items-center justify-between px-1 text-[10.5px] text-zinc-500">
+            <span>
+              <code className="font-mono text-zinc-400">/</code> 技能与指令 ·{' '}
+              <code className="font-mono text-zinc-400">@</code> 文件引用 ·{' '}
+              <code className="font-mono text-zinc-400">!</code> Shell ·{' '}
+              <code className="font-mono text-zinc-400">Shift+Enter</code> 换行
+            </span>
+            {contextUsage && (
+              <span className="font-mono">
+                上下文 {formatCompactTokens(contextUsage.tokens)} / {formatCompactTokens(contextUsage.contextWindow)}
+              </span>
+            )}
           </div>
 
           {widgetsBelow.map(([key, widget]) => (

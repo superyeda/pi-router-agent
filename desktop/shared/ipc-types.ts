@@ -360,6 +360,11 @@ export interface PiSendInputResult {
   disposition?: string;
 }
 
+export interface WorkspaceFileSuggestion {
+  path: string;
+  isDirectory: boolean;
+}
+
 export type DesktopEvent =
   | { type: 'snapshot:sync'; payload: InitialSnapshot }
   | { type: 'routing:state'; payload: { inFlight: number } }
@@ -433,7 +438,17 @@ export interface RouterDesktopApi {
   piClearQueue(sessionId: string): Promise<{ steering: string[]; followUp: string[] }>;
   piSetModel(req: { sessionId: string; provider: string; modelId: string }): Promise<PiModelInfo>;
   piSetThinkingLevel(req: { sessionId: string; level: string }): Promise<{ ok: boolean }>;
-  piCompact(req: { sessionId: string; customInstructions?: string }): Promise<{ ok: boolean; summary?: string }>;
+  piCompact(req: { sessionId: string; customInstructions?: string }): Promise<{
+    ok: boolean;
+    summary?: string;
+    skipped?: boolean;
+    message?: string;
+  }>;
+  piListFiles(req: {
+    sessionId: string;
+    query?: string;
+    limit?: number;
+  }): Promise<WorkspaceFileSuggestion[]>;
   piRunBash(req: {
     sessionId: string;
     command: string;

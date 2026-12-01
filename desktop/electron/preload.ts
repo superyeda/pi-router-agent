@@ -25,6 +25,7 @@ const api: RouterDesktopApi = {
   piSetModel: (req) => ipcRenderer.invoke('ra:piSetModel', req),
   piSetThinkingLevel: (req) => ipcRenderer.invoke('ra:piSetThinkingLevel', req),
   piCompact: (req) => ipcRenderer.invoke('ra:piCompact', req),
+  piListFiles: (req) => ipcRenderer.invoke('ra:piListFiles', req),
   piRunBash: (req) => ipcRenderer.invoke('ra:piRunBash', req),
   piAbortBash: (sessionId) => ipcRenderer.invoke('ra:piAbortBash', sessionId),
   piSetSessionName: (req) => ipcRenderer.invoke('ra:piSetSessionName', req),

@@ -301,6 +301,17 @@ export function registerIpcHandlers(
     return service.piCompact(req);
   });
 
+  ipcMain.handle('ra:piListFiles', (_evt, raw: unknown) => {
+    const req = z
+      .object({
+        sessionId: z.string().min(1).max(64),
+        query: z.string().max(512).optional(),
+        limit: z.number().int().min(1).max(50).optional(),
+      })
+      .parse(raw);
+    return service.piListFiles(req);
+  });
+
   ipcMain.handle('ra:piRunBash', (_evt, raw: unknown) => {
     const req = z
       .object({

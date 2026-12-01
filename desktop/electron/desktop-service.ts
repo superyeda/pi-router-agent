@@ -52,6 +52,7 @@ import type {
   TestConnectionResult,
   TestDecisionConnectionRequest,
   ToolStep,
+  WorkspaceFileSuggestion,
 } from '../shared/ipc-types.js';
 import { readAndParseJobLog } from './log-parser.js';
 import { PiSessionBridge } from './pi-session-bridge.js';
@@ -588,8 +589,21 @@ export class RouterDesktopService {
     return this.piBridge.setThinkingLevel(req.sessionId, req.level);
   }
 
-  piCompact(req: { sessionId: string; customInstructions?: string }): Promise<{ ok: boolean; summary?: string }> {
+  piCompact(req: { sessionId: string; customInstructions?: string }): Promise<{
+    ok: boolean;
+    summary?: string;
+    skipped?: boolean;
+    message?: string;
+  }> {
     return this.piBridge.compact(req.sessionId, req.customInstructions);
+  }
+
+  piListFiles(req: {
+    sessionId: string;
+    query?: string;
+    limit?: number;
+  }): WorkspaceFileSuggestion[] {
+    return this.piBridge.listWorkspaceFiles(req.sessionId, req.query, req.limit);
   }
 
   piRunBash(req: {

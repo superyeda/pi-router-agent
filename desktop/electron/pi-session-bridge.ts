@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   mergePiCommands,
   parsePiSlashCommand,
@@ -20,7 +22,48 @@ import type {
   PiLiveEvent,
   PiSendInputResult,
   PiSessionSnapshot,
+  WorkspaceFileSuggestion,
 } from '../shared/ipc-types.js';
+
+const IGNORED_FILE_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'out',
+  'build',
+  'dist-mac',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  '.cache',
+  '__pycache__',
+  '.venv',
+]);
+
+function isSubsequenceMatch(query: string, target: string): boolean {
+  let qi = 0;
+  for (let ti = 0; ti < target.length && qi < query.length; ti += 1) {
+    if (target[ti] === query[qi]) qi += 1;
+  }
+  return qi === query.length;
+}
+
+export function formatCompactionError(err: unknown): { skipped: boolean; message: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/nothing to compact/i.test(raw)) {
+    return { skipped: true, message: '当前会话内容较少，暂无需压缩上下文' };
+  }
+  if (/already compacted/i.test(raw)) {
+    return { skipped: true, message: '当前会话刚刚已压缩，暂无需重复压缩' };
+  }
+  const cleaned = raw.replace(/^(?:Compaction failed|Error):\s*/i, '').trim();
+  return { skipped: false, message: cleaned || '上下文压缩失败' };
+}
+
+interface WorkspaceFileCacheEntry {
+  files: WorkspaceFileSuggestion[];
+  scannedAt: number;
+}
 
 interface ConnectedPiEntry {
   sessionId: string;
@@ -38,6 +81,7 @@ interface ConnectedPiEntry {
 
 export class PiSessionBridge {
   private readonly entries = new Map<string, ConnectedPiEntry>();
+  private readonly fileCache = new Map<string, WorkspaceFileCacheEntry>();
 
   constructor(
     private readonly runtime: RouterRuntime,
@@ -229,11 +273,109 @@ export class PiSessionBridge {
   async compact(
     sessionId: string,
     customInstructions?: string,
-  ): Promise<{ ok: boolean; summary?: string }> {
+  ): Promise<{ ok: boolean; summary?: string; skipped?: boolean; message?: string }> {
     const entry = await this.ensureEntry(sessionId);
-    const res = await entry.client.compact(customInstructions);
-    await this.syncStateAndMessages(entry);
-    return { ok: true, summary: res.summary };
+    try {
+      const res = await entry.client.compact(customInstructions);
+      await this.syncStateAndMessages(entry);
+      return { ok: true, summary: res.summary };
+    } catch (err) {
+      const formatted = formatCompactionError(err);
+      return {
+        ok: false,
+        skipped: formatted.skipped,
+        message: formatted.message,
+      };
+    }
+  }
+
+  listWorkspaceFiles(
+    sessionId: string,
+    query = '',
+    limit = 15,
+  ): WorkspaceFileSuggestion[] {
+    const session = this.runtime.sessionRepo.getById(sessionId);
+    if (!session) {
+      throw new Error(`未找到 Session: ${sessionId}`);
+    }
+    const ws = this.runtime.workspaceRepo.getById(session.workspaceId);
+    if (!ws || !fs.existsSync(ws.path)) {
+      return [];
+    }
+
+    const index = this.getOrBuildFileIndex(ws.path);
+    const cleanedQuery = query
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .replace(/^\.\//, '')
+      .replace(/\\/g, '/')
+      .toLowerCase();
+
+    if (!cleanedQuery) {
+      // 无输入时优先展示顶层目录和文件
+      const topLevel = index.filter((item) => !item.path.includes('/'));
+      return (topLevel.length > 0 ? topLevel : index).slice(0, limit);
+    }
+
+    const prefixMatches: WorkspaceFileSuggestion[] = [];
+    const substringMatches: WorkspaceFileSuggestion[] = [];
+    const fuzzyMatches: WorkspaceFileSuggestion[] = [];
+
+    for (const item of index) {
+      const lowerPath = item.path.toLowerCase();
+      if (lowerPath.startsWith(cleanedQuery)) {
+        prefixMatches.push(item);
+      } else if (lowerPath.includes(cleanedQuery)) {
+        substringMatches.push(item);
+      } else if (isSubsequenceMatch(cleanedQuery, lowerPath)) {
+        fuzzyMatches.push(item);
+      }
+    }
+
+    return [...prefixMatches, ...substringMatches, ...fuzzyMatches].slice(0, limit);
+  }
+
+  private getOrBuildFileIndex(rootDir: string): WorkspaceFileSuggestion[] {
+    const cached = this.fileCache.get(rootDir);
+    if (cached && Date.now() - cached.scannedAt < 10_000) {
+      return cached.files;
+    }
+
+    const collected: WorkspaceFileSuggestion[] = [];
+    const maxEntries = 4000;
+    const maxDepth = 6;
+
+    const walk = (dir: string, relBase: string, depth: number) => {
+      if (collected.length >= maxEntries || depth > maxDepth) return;
+      let dirEntries: fs.Dirent[];
+      try {
+        dirEntries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+
+      dirEntries.sort((a, b) => {
+        if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+
+      for (const entry of dirEntries) {
+        if (collected.length >= maxEntries) break;
+        if (entry.name === '.DS_Store') continue;
+        if (entry.isDirectory() && IGNORED_FILE_DIRS.has(entry.name)) continue;
+
+        const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
+        const isDir = entry.isDirectory();
+        collected.push({ path: relPath, isDirectory: isDir });
+        if (isDir) {
+          walk(path.join(dir, entry.name), relPath, depth + 1);
+        }
+      }
+    };
+
+    walk(rootDir, '', 0);
+    this.fileCache.set(rootDir, { files: collected, scannedAt: Date.now() });
+    return collected;
   }
 
   async runBash(
@@ -376,6 +518,9 @@ export class PiSessionBridge {
     switch (parsed.kind) {
       case 'compact': {
         const res = await this.compact(entry.sessionId, parsed.customInstructions);
+        if (!res.ok) {
+          return res.message || '上下文压缩跳过';
+        }
         return `上下文压缩完成：${res.summary ? res.summary.slice(0, 120) : '已完成'}`;
       }
       case 'set_model': {
