@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   mergePiCommands,
@@ -298,18 +299,20 @@ export class PiSessionBridge {
     if (!session) {
       throw new Error(`未找到 Session: ${sessionId}`);
     }
+    const rawQuery = query.trim().replace(/^["']|["']$/g, '').replace(/\\/g, '/');
+
+    // 支持 Pi 原生的 @~/... 和 @/... 任意路径实时浏览
+    if (rawQuery === '~' || rawQuery.startsWith('~/') || rawQuery.startsWith('/')) {
+      return this.listExplicitPathEntries(rawQuery, limit);
+    }
+
     const ws = this.runtime.workspaceRepo.getById(session.workspaceId);
     if (!ws || !fs.existsSync(ws.path)) {
       return [];
     }
 
     const index = this.getOrBuildFileIndex(ws.path);
-    const cleanedQuery = query
-      .trim()
-      .replace(/^["']|["']$/g, '')
-      .replace(/^\.\//, '')
-      .replace(/\\/g, '/')
-      .toLowerCase();
+    const cleanedQuery = rawQuery.replace(/^\.\//, '').toLowerCase();
 
     if (!cleanedQuery) {
       // 无输入时优先展示顶层目录和文件
@@ -333,6 +336,104 @@ export class PiSessionBridge {
     }
 
     return [...prefixMatches, ...substringMatches, ...fuzzyMatches].slice(0, limit);
+  }
+
+  getSessionWorkspacePath(sessionId: string): string | undefined {
+    const session = this.runtime.sessionRepo.getById(sessionId);
+    if (!session) return undefined;
+    const ws = this.runtime.workspaceRepo.getById(session.workspaceId);
+    return ws && fs.existsSync(ws.path) ? ws.path : undefined;
+  }
+
+  formatPickedPaths(sessionId: string, absPaths: string[]): WorkspaceFileSuggestion[] {
+    const wsPath = this.getSessionWorkspacePath(sessionId);
+    const resolvedWs = wsPath ? path.resolve(wsPath) : null;
+
+    return absPaths.map((absPath) => {
+      const resolved = path.resolve(absPath);
+      let isDirectory = false;
+      try {
+        isDirectory = fs.statSync(resolved).isDirectory();
+      } catch {
+        isDirectory = false;
+      }
+
+      if (resolvedWs) {
+        const rel = path.relative(resolvedWs, resolved);
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+          return { path: rel.replace(/\\/g, '/'), isDirectory };
+        }
+      }
+
+      const home = os.homedir();
+      if (resolved === home) {
+        return { path: '~', isDirectory };
+      }
+      if (resolved.startsWith(`${home}${path.sep}`)) {
+        return { path: `~/${resolved.slice(home.length + 1).replace(/\\/g, '/')}`, isDirectory };
+      }
+
+      return { path: resolved.replace(/\\/g, '/'), isDirectory };
+    });
+  }
+
+  private listExplicitPathEntries(rawQuery: string, limit: number): WorkspaceFileSuggestion[] {
+    const home = os.homedir();
+    const isHomePrefix = rawQuery === '~' || rawQuery.startsWith('~/');
+    const normalized = rawQuery === '~' ? '~/' : rawQuery;
+    const lastSlash = normalized.lastIndexOf('/');
+    const displayDir = normalized.slice(0, lastSlash + 1); // 如 "~/" 或 "~/Desktop/" 或 "/"
+    const namePrefix = normalized.slice(lastSlash + 1);
+    const lowerPrefix = namePrefix.toLowerCase();
+
+    const fsDir = isHomePrefix
+      ? path.join(home, displayDir.slice(2))
+      : displayDir || '/';
+
+    let dirEntries: fs.Dirent[];
+    try {
+      dirEntries = fs.readdirSync(fsDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    const showHidden = namePrefix.startsWith('.');
+    const items: WorkspaceFileSuggestion[] = [];
+    for (const entry of dirEntries) {
+      if (entry.name === '.DS_Store') continue;
+      if (!showHidden && entry.name.startsWith('.')) continue;
+
+      const lowerName = entry.name.toLowerCase();
+      if (lowerPrefix && !lowerName.includes(lowerPrefix) && !isSubsequenceMatch(lowerPrefix, lowerName)) {
+        continue;
+      }
+
+      let isDirectory = entry.isDirectory();
+      if (!isDirectory && entry.isSymbolicLink()) {
+        try {
+          isDirectory = fs.statSync(path.join(fsDir, entry.name)).isDirectory();
+        } catch {
+          isDirectory = false;
+        }
+      }
+
+      items.push({
+        path: `${displayDir}${entry.name}`,
+        isDirectory,
+      });
+    }
+
+    items.sort((a, b) => {
+      if (lowerPrefix) {
+        const aStarts = path.basename(a.path).toLowerCase().startsWith(lowerPrefix) ? 0 : 1;
+        const bStarts = path.basename(b.path).toLowerCase().startsWith(lowerPrefix) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+      }
+      if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+      return a.path.localeCompare(b.path);
+    });
+
+    return items.slice(0, limit);
   }
 
   private getOrBuildFileIndex(rootDir: string): WorkspaceFileSuggestion[] {

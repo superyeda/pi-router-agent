@@ -13,6 +13,7 @@ import {
   FileCode2,
   Folder,
   FolderGit2,
+  FolderOpen,
   Loader2,
   Minimize2,
   Pencil,
@@ -120,7 +121,7 @@ interface AtFileQuery {
 
 function extractAtFileQuery(text: string, caret: number): AtFileQuery | null {
   const before = text.slice(0, caret);
-  const quotedMatch = /(?:^|\s)(@"([^"\n]*))$/.exec(before);
+  const quotedMatch = /(?:^|[^a-zA-Z0-9._-])(@"([^"\n]*))$/.exec(before);
   if (quotedMatch) {
     const start = caret - quotedMatch[1]!.length;
     const afterTail = text.slice(caret).match(/^[^\s"]*"?/)?.[0].length ?? 0;
@@ -131,7 +132,7 @@ function extractAtFileQuery(text: string, caret: number): AtFileQuery | null {
       quoted: true,
     };
   }
-  const plainMatch = /(?:^|\s)(@([^\s@]*))$/.exec(before);
+  const plainMatch = /(?:^|[^a-zA-Z0-9._-])(@([^\s@]*))$/.exec(before);
   if (plainMatch) {
     const start = caret - plainMatch[1]!.length;
     const afterTail = text.slice(caret).match(/^\S*/)?.[0].length ?? 0;
@@ -143,6 +144,11 @@ function extractAtFileQuery(text: string, caret: number): AtFileQuery | null {
     };
   }
   return null;
+}
+
+function formatAtMention(item: WorkspaceFileSuggestion): string {
+  const raw = item.isDirectory && !item.path.endsWith('/') ? `${item.path}/` : item.path;
+  return raw.includes(' ') ? `@"${raw}"` : `@${raw}`;
 }
 
 function parseExpandedSkillMessage(text: string): {
@@ -387,6 +393,8 @@ export function PiSessionConsole({
   const [titleDraft, setTitleDraft] = useState(session.title);
   const [compactingManual, setCompactingManual] = useState(false);
   const [fileSuggestions, setFileSuggestions] = useState<WorkspaceFileSuggestion[]>([]);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
 
   const [pinnedBottom, setPinnedBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -689,19 +697,26 @@ export function PiSessionConsole({
   useEffect(() => {
     if (!atFileQuery) {
       setFileSuggestions([]);
+      setFileLoading(false);
+      setFileError(null);
       return;
     }
     const seq = ++fileReqSeqRef.current;
+    setFileLoading(true);
+    setFileError(null);
     void window.routerDesktop
       .piListFiles({ sessionId: session.id, query: atFileQuery.query, limit: 15 })
       .then((list) => {
         if (fileReqSeqRef.current === seq) {
           setFileSuggestions(list);
+          setFileLoading(false);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (fileReqSeqRef.current === seq) {
           setFileSuggestions([]);
+          setFileLoading(false);
+          setFileError(err instanceof Error ? err.message : String(err));
         }
       });
   }, [atFileQuery, session.id]);
@@ -734,12 +749,13 @@ export function PiSessionConsole({
   }, [slashQuery, snapshot]);
 
   const activePopupKind: 'slash' | 'file' | null =
-    slashOptions.length > 0 ? 'slash' : fileSuggestions.length > 0 && atFileQuery ? 'file' : null;
+    slashOptions.length > 0 ? 'slash' : atFileQuery ? 'file' : null;
+  // file 弹窗底部固定附带一项「浏览本机文件 / 文件夹…」
   const popupLength =
     activePopupKind === 'slash'
       ? slashOptions.length
       : activePopupKind === 'file'
-        ? fileSuggestions.length
+        ? fileSuggestions.length + 1
         : 0;
   const activeMenuIdx = Math.min(menuIdx, Math.max(0, popupLength - 1));
 
@@ -765,10 +781,11 @@ export function PiSessionConsole({
     let inserted: string;
     let shouldClose: boolean;
     if (item.isDirectory) {
-      inserted = hasSpace || atFileQuery.quoted ? `@"${item.path}/` : `@${item.path}/`;
+      const dirPath = item.path.endsWith('/') ? item.path : `${item.path}/`;
+      inserted = hasSpace || atFileQuery.quoted ? `@"${dirPath}` : `@${dirPath}`;
       shouldClose = false;
     } else {
-      inserted = hasSpace ? `@"${item.path}" ` : `@${item.path} `;
+      inserted = `${formatAtMention(item)} `;
       shouldClose = true;
     }
 
@@ -784,6 +801,44 @@ export function PiSessionConsole({
       textareaRef.current?.focus();
       textareaRef.current?.setSelectionRange(nextCaret, nextCaret);
     });
+  };
+
+  const handleBrowseSystemFiles = async () => {
+    try {
+      const res = await window.routerDesktop.piPickFiles(session.id);
+      if (res.cancelled || res.files.length === 0) return;
+
+      const tokens = res.files.map((item) => formatAtMention(item)).join(' ');
+      const inserted = `${tokens} `;
+
+      let nextText: string;
+      let nextCaret: number;
+      if (atFileQuery) {
+        const prefix = input.slice(0, atFileQuery.start);
+        const tail = input.slice(atFileQuery.end);
+        const nextTail = tail.startsWith(' ') ? tail.slice(1) : tail;
+        nextText = `${prefix}${inserted}${nextTail}`;
+        nextCaret = prefix.length + inserted.length;
+      } else {
+        const prefix = input.slice(0, caret);
+        const tail = input.slice(caret);
+        const needSpaceBefore = prefix.length > 0 && !/\s$/.test(prefix);
+        const fullInsert = `${needSpaceBefore ? ' ' : ''}${inserted}`;
+        nextText = `${prefix}${fullInsert}${tail}`;
+        nextCaret = prefix.length + fullInsert.length;
+      }
+
+      setInput(nextText);
+      setCaret(nextCaret);
+      setMenuIdx(0);
+      setMenuDismissed(true);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(nextCaret, nextCaret);
+      });
+    } catch (err) {
+      onNotice?.('error', err instanceof Error ? err.message : String(err));
+    }
   };
 
   const isStreaming = Boolean(snapshot?.state.isStreaming);
@@ -835,8 +890,12 @@ export function PiSessionConsole({
           const picked = slashOptions[activeMenuIdx];
           if (picked) applyCommandOption(picked);
         } else if (activePopupKind === 'file') {
-          const picked = fileSuggestions[activeMenuIdx];
-          if (picked) applyFileOption(picked);
+          if (activeMenuIdx < fileSuggestions.length) {
+            const picked = fileSuggestions[activeMenuIdx];
+            if (picked) applyFileOption(picked);
+          } else {
+            void handleBrowseSystemFiles();
+          }
         }
         return;
       }
@@ -1478,37 +1537,78 @@ export function PiSessionConsole({
                         </button>
                       );
                     })
-                  : fileSuggestions.map((file, idx) => (
+                  : (
+                    <>
+                      {fileLoading ? (
+                        <div className="flex items-center gap-2 px-3 py-2 text-xs text-zinc-400">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-300" />
+                          <span>正在扫描工作区文件...</span>
+                        </div>
+                      ) : fileError ? (
+                        <div className="px-3 py-2 text-xs text-rose-300">
+                          读取文件列表失败：{fileError}
+                        </div>
+                      ) : fileSuggestions.length === 0 ? (
+                        <div className="px-3 py-2 text-[11px] text-zinc-400">
+                          当前目录暂无匹配文件，可输入 <code className="font-mono text-cyan-300">@~/</code> 或{' '}
+                          <code className="font-mono text-cyan-300">@/</code> 浏览任意路径，或选择本机文件：
+                        </div>
+                      ) : (
+                        fileSuggestions.map((file, idx) => (
+                          <button
+                            key={file.path}
+                            type="button"
+                            role="option"
+                            aria-selected={idx === activeMenuIdx}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyFileOption(file);
+                            }}
+                            className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-left text-xs transition-colors ${
+                              idx === activeMenuIdx
+                                ? 'bg-indigo-500/20 text-white'
+                                : 'text-zinc-300 hover:bg-white/[0.05]'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              {file.isDirectory ? (
+                                <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                              ) : (
+                                <FileCode2 className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                              )}
+                              <span className="truncate font-mono text-zinc-100">
+                                {file.isDirectory && !file.path.endsWith('/') ? `${file.path}/` : file.path}
+                              </span>
+                            </div>
+                            <span className="shrink-0 text-[10.5px] text-zinc-500">
+                              {file.isDirectory ? '目录 · 继续选择' : '文件'}
+                            </span>
+                          </button>
+                        ))
+                      )}
+
                       <button
-                        key={file.path}
                         type="button"
                         role="option"
-                        aria-selected={idx === activeMenuIdx}
+                        aria-selected={activeMenuIdx === fileSuggestions.length}
                         onMouseDown={(e) => {
                           e.preventDefault();
-                          applyFileOption(file);
+                          void handleBrowseSystemFiles();
                         }}
-                        className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-1.5 text-left text-xs transition-colors ${
-                          idx === activeMenuIdx
+                        className={`mt-0.5 flex w-full items-center justify-between gap-3 rounded-lg border-t border-white/[0.06] px-3 py-2 text-left text-xs transition-colors ${
+                          activeMenuIdx === fileSuggestions.length
                             ? 'bg-indigo-500/20 text-white'
-                            : 'text-zinc-300 hover:bg-white/[0.05]'
+                            : 'text-cyan-200 hover:bg-white/[0.05]'
                         }`}
                       >
-                        <div className="flex min-w-0 items-center gap-2">
-                          {file.isDirectory ? (
-                            <Folder className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-                          ) : (
-                            <FileCode2 className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
-                          )}
-                          <span className="truncate font-mono text-zinc-100">
-                            {file.isDirectory ? `${file.path}/` : file.path}
-                          </span>
-                        </div>
-                        <span className="shrink-0 text-[10.5px] text-zinc-500">
-                          {file.isDirectory ? '目录 · 继续选择' : '文件'}
+                        <span className="inline-flex items-center gap-2 font-medium">
+                          <FolderOpen className="h-3.5 w-3.5 text-cyan-300" />
+                          浏览本机文件 / 文件夹...
                         </span>
+                        <span className="text-[10.5px] text-zinc-400">支持多选任意路径</span>
                       </button>
-                    ))}
+                    </>
+                  )}
               </motion.div>
             )}
           </AnimatePresence>

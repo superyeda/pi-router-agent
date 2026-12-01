@@ -449,6 +449,10 @@ export interface RouterDesktopApi {
     query?: string;
     limit?: number;
   }): Promise<WorkspaceFileSuggestion[]>;
+  piPickFiles(sessionId: string): Promise<{
+    cancelled: boolean;
+    files: WorkspaceFileSuggestion[];
+  }>;
   piRunBash(req: {
     sessionId: string;
     command: string;

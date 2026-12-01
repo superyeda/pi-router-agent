@@ -606,6 +606,14 @@ export class RouterDesktopService {
     return this.piBridge.listWorkspaceFiles(req.sessionId, req.query, req.limit);
   }
 
+  getSessionWorkspacePath(sessionId: string): string | undefined {
+    return this.piBridge.getSessionWorkspacePath(sessionId);
+  }
+
+  formatPickedPiFiles(sessionId: string, absPaths: string[]): WorkspaceFileSuggestion[] {
+    return this.piBridge.formatPickedPaths(sessionId, absPaths);
+  }
+
   piRunBash(req: {
     sessionId: string;
     command: string;

@@ -330,6 +330,23 @@ async function pickSingleDir(): Promise<string | null> {
   return result.filePaths[0] ?? null;
 }
 
+async function pickFiles(defaultPath?: string): Promise<string[] | null> {
+  const options: Electron.OpenDialogOptions = {
+    title: '选择要引用的文件或目录',
+    buttonLabel: '插入引用 (@)',
+    ...(defaultPath ? { defaultPath } : {}),
+    properties: ['openFile', 'openDirectory', 'multiSelections'],
+  };
+  const result =
+    mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options);
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+  return result.filePaths;
+}
+
 function registerQuickShortcut(shortcut: string): void {
   globalShortcut.unregisterAll();
   const target = shortcut.trim() || DEFAULT_SHORTCUT;
@@ -430,6 +447,7 @@ if (gotSingleInstanceLock) {
       resizeQuickWindow,
       pickWorkspaceDirs,
       pickSingleDir,
+      pickFiles,
     });
 
     mainWindow = createMainWindow();

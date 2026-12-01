@@ -135,6 +135,7 @@ export interface WindowControllers {
   resizeQuickWindow: (height: number) => void;
   pickWorkspaceDirs: () => Promise<string[] | null>;
   pickSingleDir: () => Promise<string | null>;
+  pickFiles: (defaultPath?: string) => Promise<string[] | null>;
 }
 
 export function registerIpcHandlers(
@@ -310,6 +311,19 @@ export function registerIpcHandlers(
       })
       .parse(raw);
     return service.piListFiles(req);
+  });
+
+  ipcMain.handle('ra:piPickFiles', async (_evt, rawSessionId: unknown) => {
+    const sessionId = z.string().min(1).max(64).parse(rawSessionId);
+    const defaultPath = service.getSessionWorkspacePath(sessionId);
+    const picked = await windows.pickFiles(defaultPath);
+    if (!picked || picked.length === 0) {
+      return { cancelled: true, files: [] };
+    }
+    return {
+      cancelled: false,
+      files: service.formatPickedPiFiles(sessionId, picked),
+    };
   });
 
   ipcMain.handle('ra:piRunBash', (_evt, raw: unknown) => {

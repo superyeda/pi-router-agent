@@ -408,6 +408,29 @@ describe('RouterDesktopService', () => {
       service.piListFiles({ sessionId: sess.id, query: 'pkg' }).some((f) => f.path.includes('node_modules')),
     ).toBe(false);
 
+    // 验证绝对路径与 ~/ 任意路径浏览
+    const absBrowseDir = path.join(tmp, 'external-docs');
+    fs.mkdirSync(absBrowseDir, { recursive: true });
+    fs.writeFileSync(path.join(absBrowseDir, 'notes.md'), 'hi');
+    const absHits = service.piListFiles({ sessionId: sess.id, query: `${absBrowseDir}/` });
+    expect(absHits.map((f) => f.path)).toEqual([`${absBrowseDir.replace(/\\/g, '/')}/notes.md`]);
+
+    const homeHits = service.piListFiles({ sessionId: sess.id, query: '~/' });
+    expect(Array.isArray(homeHits)).toBe(true);
+    for (const item of homeHits) {
+      expect(item.path.startsWith('~/')).toBe(true);
+    }
+
+    // 验证系统文件选择器路径格式化（工作区内转相对路径，外部保留 ~ 或绝对路径）
+    const formatted = service.formatPickedPiFiles(sess.id, [
+      path.join(wsPath, 'src', 'auth', 'jwt-helper.ts'),
+      path.join(absBrowseDir, 'notes.md'),
+    ]);
+    expect(formatted).toEqual([
+      { path: 'src/auth/jwt-helper.ts', isDirectory: false },
+      { path: `${absBrowseDir.replace(/\\/g, '/')}/notes.md`, isDirectory: false },
+    ]);
+
     // 验证 compact 错误人性化格式化与 piCompact 不抛异常
     expect(formatCompactionError(new Error('Compaction failed: Nothing to compact (session too small)'))).toEqual({
       skipped: true,
