@@ -2,7 +2,8 @@
   "name": "router-agent-desktop",
   "version": "0.2.0",
   "private": true,
-  "description": "macOS desktop command center for router-agent",
+  "license": "MIT",
+  "description": "RouterAgent Desktop — macOS command center, global ⌘⇧R launcher, embedded PTY terminal & session console for Claude Code, Codex, Antigravity CLI & Pi.",
   "main": "./out/main/index.js",
   "type": "module",
   "scripts": {

@@ -1,7 +1,12 @@
 {
   "name": "pi-router-agent",
   "version": "0.2.0",
-  "description": "Lightweight single-inbox router agent for multi-workspace pi coding sessions",
+  "description": "RouterAgent (ra) — One command bar (⌘⇧R) to route, orchestrate, and run Claude Code, Codex CLI, Antigravity CLI & Pi across all your local repositories.",
+  "license": "MIT",
+  "homepage": "https://github.com/superyeda/pi-router-agent#readme",
+  "bugs": {
+    "url": "https://github.com/superyeda/pi-router-agent/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/superyeda/pi-router-agent.git"
@@ -18,16 +23,23 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
   ],
   "keywords": [
     "router-agent",
+    "ai-coding-agent",
     "claude-code",
     "codex",
-    "gemini-cli",
+    "antigravity-cli",
     "pi-cli",
-    "ai-coding-agent",
-    "multi-workspace"
+    "multi-workspace",
+    "agent-orchestrator",
+    "command-center",
+    "developer-tools",
+    "cli",
+    "macos"
   ],
   "scripts": {
     "build": "tsc && chmod +x dist/index.js",
