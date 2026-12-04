@@ -292,7 +292,9 @@ export async function startRepl(deps: ReplDeps): Promise<void> {
             console.log(
               pc.dim(`正在切入 ${targetAdapter.displayName ?? targetAdapter.name} 原生会话 #${target.id} (${ws.id})...`),
             );
-            await targetAdapter.attach(ws.path, target.externalSessionId);
+            await targetAdapter.attach(ws.path, target.externalSessionId, {
+              isNewSession: target.turnCount === 0,
+            });
           });
           terminal.writeOutput(
             pc.dim(`已从 ${targetAdapter.displayName ?? targetAdapter.name} 原生会话 #${target.id} 返回统一入口。`),

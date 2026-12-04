@@ -38,11 +38,13 @@ interface SessionRow {
 }
 
 function mapRow(row: SessionRow): SessionCard {
+  const adapter =
+    (row.adapter as string) === 'gemini-cli' ? ('antigravity' as AgentAdapterName) : row.adapter;
   return {
     id: row.id,
     seq: row.seq,
     externalSessionId: row.external_session_id,
-    adapter: row.adapter,
+    adapter,
     workspaceId: row.workspace_id,
     title: row.title,
     summary: row.summary,

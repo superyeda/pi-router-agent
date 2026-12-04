@@ -32,7 +32,7 @@ const FixTargetSchema = z.object({
   }),
 });
 
-const AgentTypeSchema = z.enum(['pi', 'claude-code', 'codex', 'gemini-cli', 'custom']);
+const AgentTypeSchema = z.enum(['pi', 'claude-code', 'codex', 'antigravity', 'custom']);
 const RouterProviderSchema = z.enum(['auto', 'openai', 'gemini', 'anthropic', 'ollama', 'pi']);
 
 const SaveSettingsSchema = z.object({
@@ -63,11 +63,11 @@ const SaveSettingsSchema = z.object({
           sandbox: z.string().optional(),
         })
         .optional(),
-      geminiCli: z
+      antigravity: z
         .object({
           binary: z.string().optional(),
           model: z.string().optional(),
-          approvalMode: z.string().optional(),
+          mode: z.string().optional(),
         })
         .optional(),
       custom: z

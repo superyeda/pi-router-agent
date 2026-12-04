@@ -1,8 +1,8 @@
 import { type AgentType, type AppConfig, BUILTIN_AGENT_TYPES } from '../config/config.js';
+import { AntigravityCliAdapter } from './antigravity-adapter.js';
 import { ClaudeCodeAdapter } from './claude-code-adapter.js';
 import { CodexAdapter } from './codex-adapter.js';
 import { CustomAgentAdapter } from './custom-adapter.js';
-import { GeminiCliAdapter } from './gemini-cli-adapter.js';
 import { PiAdapter } from './pi-adapter.js';
 import type { AgentAdapter, AgentAdapterName } from './types.js';
 
@@ -27,7 +27,7 @@ export class AdapterRegistry {
       ['pi', new PiAdapter(config.pi)],
       ['claude-code', new ClaudeCodeAdapter(config.agent.claudeCode)],
       ['codex', new CodexAdapter(config.agent.codex)],
-      ['gemini-cli', new GeminiCliAdapter(config.agent.geminiCli)],
+      ['antigravity', new AntigravityCliAdapter(config.agent.antigravity)],
       ['custom', new CustomAgentAdapter(config.agent.custom)],
     ]);
   }
@@ -37,8 +37,9 @@ export class AdapterRegistry {
   }
 
   get(name?: AgentAdapterName): AgentAdapter {
-    if (name && this.map.has(name)) {
-      return this.map.get(name)!;
+    const normalized = (name as string) === 'gemini-cli' ? 'antigravity' : name;
+    if (normalized && this.map.has(normalized)) {
+      return this.map.get(normalized)!;
     }
     return this.map.get(this.defaultName) ?? this.map.get('pi')!;
   }
@@ -71,8 +72,8 @@ function getBinaryForAgent(config: AppConfig, name: AgentType): string {
       return config.agent.claudeCode.binary;
     case 'codex':
       return config.agent.codex.binary;
-    case 'gemini-cli':
-      return config.agent.geminiCli.binary;
+    case 'antigravity':
+      return config.agent.antigravity.binary;
     case 'custom':
       return config.agent.custom.binary;
   }

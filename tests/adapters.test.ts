@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildClaudeAttachArgs,
   buildClaudeRunArgs,
@@ -13,15 +16,32 @@ import {
 } from '../src/adapters/codex-adapter.js';
 import { CustomAgentAdapter, interpolateTemplateArgs } from '../src/adapters/custom-adapter.js';
 import {
-  buildGeminiAttachArgs,
-  buildGeminiRunArgs,
-  GeminiCliAdapter,
-  GeminiStreamAccumulator,
-} from '../src/adapters/gemini-cli-adapter.js';
+  AntigravityCliAdapter,
+  AntigravityStreamAccumulator,
+  buildAntigravityAttachArgs,
+  buildAntigravityRunArgs,
+} from '../src/adapters/antigravity-adapter.js';
 import { createAdapterRegistry } from '../src/adapters/registry.js';
 import { AppConfigSchema } from '../src/config/config.js';
 
-describe('Multi-Agent Adapters (Claude Code / Codex / Gemini CLI / Custom)', () => {
+describe('Multi-Agent Adapters (Claude Code / Codex / Antigravity CLI / Custom)', () => {
+  const tmpDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tmpDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function createMockCliScript(name: string, jsBody: string): { binPath: string; cwd: string } {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ra-mock-${name}-`));
+    tmpDirs.push(dir);
+    const binPath = path.join(dir, `${name}.mjs`);
+    fs.writeFileSync(binPath, `#!/usr/bin/env node\n${jsBody}\n`, { mode: 0o755 });
+    fs.chmodSync(binPath, 0o755);
+    return { binPath, cwd: dir };
+  }
+
   it('builds Claude Code args for new vs resume sessions and parses stream-json events', () => {
     const cfg = AppConfigSchema.parse({}).agent.claudeCode;
     const newArgs = buildClaudeRunArgs(cfg, {
@@ -48,6 +68,12 @@ describe('Multi-Agent Adapters (Claude Code / Codex / Gemini CLI / Custom)', () 
 
     expect(buildClaudeAttachArgs(cfg, 'uuid-1')).toEqual([
       '--resume',
+      'uuid-1',
+      '--permission-mode',
+      'acceptEdits',
+    ]);
+    expect(buildClaudeAttachArgs(cfg, 'uuid-1', { isNewSession: true })).toEqual([
+      '--session-id',
       'uuid-1',
       '--permission-mode',
       'acceptEdits',
@@ -127,6 +153,10 @@ describe('Multi-Agent Adapters (Claude Code / Codex / Gemini CLI / Custom)', () 
       '--model',
       'o4-mini',
     ]);
+    expect(buildCodexAttachArgs(cfg, 'thread-99', { isNewSession: true })).toEqual([
+      '--model',
+      'o4-mini',
+    ]);
 
     const acc = new CodexStreamAccumulator('init');
     acc.consumeEvent({ type: 'thread.started', thread_id: 'thread-real' });
@@ -153,48 +183,190 @@ describe('Multi-Agent Adapters (Claude Code / Codex / Gemini CLI / Custom)', () 
     expect(res.assistantReply).toBe('测试全部通过');
   });
 
-  it('builds Gemini CLI args and parses stream-json events', () => {
-    const cfg = AppConfigSchema.parse({}).agent.geminiCli;
-    expect(buildGeminiRunArgs(cfg, {
+  it('builds Antigravity CLI args and parses stream-json events', () => {
+    const cfg = AppConfigSchema.parse({}).agent.antigravity;
+    expect(buildAntigravityRunArgs(cfg, {
       cwd: '/tmp/app',
       externalSessionId: 'init-id',
-      prompt: '检查性能',
+      prompt: '--flag-like 检查性能',
       isNewSession: true,
-    })).toEqual(['-o', 'stream-json', '--approval-mode', 'auto_edit', '-p', '检查性能']);
+    })).toEqual([
+      '--output-format',
+      'stream-json',
+      '--mode',
+      'accept-edits',
+      '--print=--flag-like 检查性能',
+    ]);
 
-    expect(buildGeminiRunArgs(cfg, {
+    const bypassCfg = AppConfigSchema.parse({
+      agent: { antigravity: { mode: 'bypass', model: 'gemini-3-pro' } },
+    }).agent.antigravity;
+    expect(buildAntigravityRunArgs(bypassCfg, {
       cwd: '/tmp/app',
-      externalSessionId: 'gem-sess-1',
+      externalSessionId: 'agy-sess-1',
       prompt: '继续',
       isNewSession: false,
     })).toEqual([
-      '-o',
+      '--output-format',
       'stream-json',
-      '--approval-mode',
-      'auto_edit',
+      '--dangerously-skip-permissions',
+      '--model',
+      'gemini-3-pro',
       '--resume',
-      'gem-sess-1',
-      '-p',
-      '继续',
+      'agy-sess-1',
+      '--print=继续',
     ]);
 
-    expect(buildGeminiAttachArgs(cfg, 'gem-sess-1')).toEqual(['--resume', 'gem-sess-1']);
+    expect(buildAntigravityAttachArgs(cfg, 'agy-sess-1')).toEqual([
+      '--resume',
+      'agy-sess-1',
+      '--mode',
+      'accept-edits',
+    ]);
+    expect(buildAntigravityAttachArgs(cfg, 'agy-sess-1', { isNewSession: true })).toEqual([
+      '--mode',
+      'accept-edits',
+    ]);
 
-    const acc = new GeminiStreamAccumulator('init');
-    acc.consumeEvent({ type: 'init', session_id: 'gem-real-1' });
+    const acc = new AntigravityStreamAccumulator('init');
+    const tools: string[] = [];
+    const deltas: string[] = [];
+    acc.consumeEvent({ event: 'init', conversation_id: 'agy-real-1' });
+    acc.consumeEvent(
+      {
+        event: 'step_update',
+        step_update: {
+          conversation_id: 'agy-real-1',
+          step_index: 5,
+          state: 'ACTIVE',
+          step_type: 'tool',
+          tool_name: 'read_file',
+          tool_info: {
+            name: 'read_file',
+            parameters: { Path: '/tmp/app/README.md' },
+          },
+        },
+      },
+      { onToolStart: (n, s) => tools.push(`${n}:${s}`) },
+    );
+    acc.consumeEvent(
+      {
+        event: 'step_update',
+        step_update: {
+          conversation_id: 'agy-real-1',
+          step_index: 5,
+          state: 'DONE',
+          step_type: 'tool',
+          tool_name: 'read_file',
+          duration_seconds: 0.16,
+          tool_info: {
+            name: 'read_file',
+            parameters: { Path: '/tmp/app/README.md' },
+          },
+        },
+      },
+      { onToolEnd: (n, err, ms) => tools.push(`end:${n}:${err}:${ms}`) },
+    );
+    acc.consumeEvent(
+      {
+        event: 'step_update',
+        step_update: {
+          conversation_id: 'agy-real-1',
+          step_index: 6,
+          state: 'ACTIVE',
+          step_type: 'agent_response',
+          text_delta: '已完成检查',
+        },
+      },
+      { onTextDelta: (d) => deltas.push(d) },
+    );
     acc.consumeEvent({
-      type: 'tool_use',
-      tool_id: 't1',
-      tool_name: 'read_file',
-      parameters: { file_path: 'README.md' },
+      event: 'result',
+      result: {
+        conversation_id: 'agy-real-1',
+        status: 'SUCCESS',
+        response: '已完成检查\n',
+      },
     });
-    acc.consumeEvent({ type: 'tool_result', tool_id: 't1', status: 'success' });
-    acc.consumeEvent({ type: 'message', role: 'assistant', content: '已完成检查', delta: true });
 
     const res = acc.toResult();
-    expect(res.externalSessionId).toBe('gem-real-1');
-    expect(res.observedFiles).toEqual(['README.md']);
-    expect(res.assistantReply).toBe('已完成检查');
+    expect(res.externalSessionId).toBe('agy-real-1');
+    expect(res.observedFiles).toEqual(['/tmp/app/README.md']);
+    expect(tools).toEqual(['read_file:/tmp/app/README.md', 'end:read_file:false:160']);
+    expect(deltas).toEqual(['已完成检查']);
+    expect(res.assistantReply).toBe('已完成检查\n');
+    expect(res.stopReason).toBe('stop');
+
+    const errAcc = new AntigravityStreamAccumulator('init-err');
+    errAcc.consumeEvent({ event: 'error', error: { message: 'quota exceeded' } });
+    expect(errAcc.stopReason).toBe('error');
+    expect(errAcc.errorMessage).toBe('quota exceeded');
+
+    const failResAcc = new AntigravityStreamAccumulator('init-fail');
+    failResAcc.consumeEvent({
+      event: 'result',
+      result: { status: 'FAILED', error: { message: 'permission denied' } },
+    });
+    expect(failResAcc.stopReason).toBe('error');
+    expect(failResAcc.errorMessage).toBe('permission denied');
+  });
+
+  it('rejects with actionable login error when Antigravity CLI prints auth prompt and exits 0', async () => {
+    const { binPath, cwd } = createMockCliScript(
+      'agy-auth-prompt',
+      `process.stdout.write('Opening authentication page in your browser. Do you want to continue? [Y/n]: ');`,
+    );
+    const adapter = new AntigravityCliAdapter({
+      binary: binPath,
+      mode: 'accept-edits',
+      extraArgs: [],
+    });
+
+    await expect(
+      adapter.run({
+        cwd,
+        externalSessionId: 'agy-1',
+        prompt: '你好',
+        isNewSession: true,
+      }),
+    ).rejects.toThrow(/登录认证.*agy/i);
+  });
+
+  it('rejects when Claude Code or Codex exits 0 without valid JSONL stream events', async () => {
+    const claudeMock = createMockCliScript(
+      'claude-no-json',
+      `process.stdout.write('Please log in to Claude first\\n');`,
+    );
+    const claudeAdapter = new ClaudeCodeAdapter({
+      binary: claudeMock.binPath,
+      permissionMode: 'acceptEdits',
+      extraArgs: [],
+    });
+    await expect(
+      claudeAdapter.run({
+        cwd: claudeMock.cwd,
+        externalSessionId: 'c-1',
+        prompt: 'hello',
+        isNewSession: true,
+      }),
+    ).rejects.toThrow(/登录认证.*claude/i);
+
+    const codexMock = createMockCliScript(
+      'codex-no-json',
+      `process.stderr.write('unexpected plain text output\\n');`,
+    );
+    const codexAdapter = new CodexAdapter({
+      binary: codexMock.binPath,
+      extraArgs: [],
+    });
+    await expect(
+      codexAdapter.run({
+        cwd: codexMock.cwd,
+        externalSessionId: 'x-1',
+        prompt: 'hello',
+        isNewSession: true,
+      }),
+    ).rejects.toThrow(/未返回有效的流式 JSON 响应.*codex/i);
   });
 
   it('safely interpolates custom adapter template args without shell concatenation', () => {
@@ -216,7 +388,7 @@ describe('Multi-Agent Adapters (Claude Code / Codex / Gemini CLI / Custom)', () 
         default: 'claude-code',
         workspaceOverrides: {
           'legacy-repo': 'pi',
-          'gemini-repo': 'gemini-cli',
+          'agy-repo': 'antigravity',
         },
       },
     });
@@ -225,6 +397,9 @@ describe('Multi-Agent Adapters (Claude Code / Codex / Gemini CLI / Custom)', () 
     expect(registry.get('codex')).toBeInstanceOf(CodexAdapter);
     expect(registry.getForWorkspace('other-repo').name).toBe('claude-code');
     expect(registry.getForWorkspace('legacy-repo').name).toBe('pi');
-    expect(registry.getForWorkspace('gemini-repo')).toBeInstanceOf(GeminiCliAdapter);
+    expect(registry.getForWorkspace('agy-repo')).toBeInstanceOf(AntigravityCliAdapter);
+    expect(registry.get('gemini-cli' as unknown as 'antigravity')).toBeInstanceOf(
+      AntigravityCliAdapter,
+    );
   });
 });

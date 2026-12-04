@@ -50,7 +50,7 @@ async function main() {
 
   program
     .name('ra')
-    .description('轻量单入口多工作区 Router-Agent（支持 Claude Code / Codex / Gemini CLI / Pi）')
+    .description('轻量单入口多工作区 Router-Agent（支持 Claude Code / Codex / Antigravity CLI / Pi）')
     .version(version)
     .argument('[prompt...]', '自然语言需求（留空进入输入/输出分离的并发统一入口）')
     .option('-n, --dry-run', '仅展示路由决策与置信度，不实际执行下游 CLI', false)
@@ -395,7 +395,9 @@ async function main() {
             `正在接管 ${targetAdapter.displayName ?? targetAdapter.name} 会话 #${target.id} (${ws.id})...`,
           ),
         );
-        const code = await targetAdapter.attach(ws.path, target.externalSessionId);
+        const code = await targetAdapter.attach(ws.path, target.externalSessionId, {
+          isNewSession: target.turnCount === 0,
+        });
         process.exitCode = code;
       } finally {
         rt.close();

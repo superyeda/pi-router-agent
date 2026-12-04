@@ -472,4 +472,48 @@ describe('RouterDesktopService', () => {
 
     service.dispose();
   });
+
+  it('excludes archived session jobs from snapshot while keeping session history accessible', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-desktop-archive-'));
+    tmpDirs.push(tmp);
+    const runtime = createMockRuntime(tmp, {});
+    const events: DesktopEvent[] = [];
+
+    const service = new RouterDesktopService(
+      runtime,
+      { onEvent: (e) => events.push(e) },
+      {
+        dbPath: ':memory:',
+        logsDir: path.join(tmp, 'logs'),
+        enableExternalDbWatch: false,
+      },
+    );
+
+    await service.submitPrompt({ prompt: '@demo-app /new 即将被归档的需求' });
+    await service.waitForAll();
+
+    const beforeSnap = service.getSnapshot(true);
+    expect(beforeSnap.sessions).toHaveLength(1);
+    expect(beforeSnap.jobs).toHaveLength(1);
+    const archivedSessionId = beforeSnap.sessions[0]!.id;
+
+    await service.submitPrompt({ prompt: '@demo-app /new 保留的活跃需求' });
+    await service.waitForAll();
+
+    expect(service.getSnapshot(true).jobs).toHaveLength(2);
+
+    const archiveRes = service.archiveSession(archivedSessionId);
+    expect(archiveRes.ok).toBe(true);
+
+    const afterSnap = service.getSnapshot(true);
+    expect(afterSnap.jobs).toHaveLength(1);
+    expect(afterSnap.jobs[0]?.sessionId).not.toBe(archivedSessionId);
+    expect(afterSnap.jobs[0]?.prompt).toContain('保留的活跃需求');
+
+    const archivedSessionJobs = service.getSessionJobs(archivedSessionId);
+    expect(archivedSessionJobs.jobs).toHaveLength(1);
+    expect(archivedSessionJobs.jobs[0]?.prompt).toContain('即将被归档的需求');
+
+    service.dispose();
+  });
 });

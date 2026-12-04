@@ -1,10 +1,14 @@
-export type AgentAdapterName = 'pi' | 'claude-code' | 'codex' | 'gemini-cli' | 'custom';
+export type AgentAdapterName = 'pi' | 'claude-code' | 'codex' | 'antigravity' | 'custom';
 
 export interface AgentRunRequest {
   cwd: string;
   externalSessionId: string;
   prompt: string;
   title?: string;
+  isNewSession?: boolean;
+}
+
+export interface AgentAttachOptions {
   isNewSession?: boolean;
 }
 
@@ -33,8 +37,12 @@ export interface AgentAdapter {
   readonly name: AgentAdapterName;
   readonly displayName?: string;
   run(request: AgentRunRequest, callbacks?: AgentStreamCallbacks): Promise<AgentRunResult>;
-  attach(cwd: string, externalSessionId: string): Promise<number>;
-  buildAttachSpec?(cwd: string, externalSessionId: string): AgentAttachSpec;
+  attach(cwd: string, externalSessionId: string, options?: AgentAttachOptions): Promise<number>;
+  buildAttachSpec?(
+    cwd: string,
+    externalSessionId: string,
+    options?: AgentAttachOptions,
+  ): AgentAttachSpec;
   healthCheck(): Promise<{ ok: boolean; detail: string }>;
   dispose?(): void | Promise<void>;
 }

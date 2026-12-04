@@ -9,7 +9,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { useMemo, useState } from 'react';
 import type { JobManagerStats, SessionCard, WorkspaceProfile } from '../../shared/ipc-types.js';
-import { formatRelativeTime } from '../lib/format.js';
+import { formatRelativeTime, getAdapterDisplayName } from '../lib/format.js';
 
 interface SidebarProps {
   workspaces: WorkspaceProfile[];
@@ -266,7 +266,7 @@ export function Sidebar({
                         <div className="hidden items-center gap-1 group-hover:flex">
                           <button
                             type="button"
-                            title="在终端接管原生 pi"
+                            title={`在终端接管 ${getAdapterDisplayName(session.adapter)}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               onAttachSession(session.id);

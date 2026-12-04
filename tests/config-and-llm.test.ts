@@ -171,7 +171,7 @@ describe('Universal Config, EnvStore, Workspace Scan & Hot Reload', () => {
 
     const requests: AgentRunRequest[] = [];
     const adapter: AgentAdapter = {
-      name: 'gemini-cli',
+      name: 'antigravity',
       async run(req) {
         requests.push(req);
         return {
@@ -267,5 +267,42 @@ describe('Universal Config, EnvStore, Workspace Scan & Hot Reload', () => {
     const failRes = await probeDecisionClient(client, 'decision-model');
     expect(failRes.ok).toBe(false);
     expect(failRes.detail).toContain('404');
+  });
+
+  it('migrates legacy gemini-cli config fields to antigravity automatically', () => {
+    const dir = makeTempDir('ra-migrate-cfg-');
+    const cfgPath = path.join(dir, 'config.json');
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        workspaces: [dir],
+        agent: {
+          default: 'gemini-cli',
+          workspaceOverrides: {
+            'repo-a': 'gemini-cli',
+            'repo-b': 'pi',
+          },
+          geminiCli: {
+            binary: 'gemini',
+            model: 'gemini-2.5-pro',
+            approvalMode: 'yolo',
+            extraArgs: ['--sandbox'],
+          },
+        },
+      }),
+    );
+
+    const loaded = loadConfig(cfgPath);
+    expect(loaded.agent.default).toBe('antigravity');
+    expect(loaded.agent.workspaceOverrides).toEqual({
+      'repo-a': 'antigravity',
+      'repo-b': 'pi',
+    });
+    expect(loaded.agent.antigravity).toEqual({
+      binary: 'agy',
+      model: 'gemini-2.5-pro',
+      mode: 'bypass',
+      extraArgs: ['--sandbox'],
+    });
   });
 });

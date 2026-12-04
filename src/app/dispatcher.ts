@@ -123,10 +123,20 @@ export class RouterDispatcher {
     this.cardClient = this.metrics?.track(llmClient, 'session_card') ?? llmClient;
   }
 
-  reloadConfig(nextConfig: AppConfig, nextLlmClient?: RouterLlmClient): void {
+  reloadConfig(
+    nextConfig: AppConfig,
+    nextLlmClient?: RouterLlmClient,
+    nextRegistry?: AdapterRegistry,
+  ): void {
     Object.assign(this.config, nextConfig);
     if (this.registry) {
-      this.registry = createAdapterRegistry(this.config);
+      if (nextRegistry) {
+        this.registry = nextRegistry;
+      } else {
+        const prev = this.registry;
+        this.registry = createAdapterRegistry(this.config);
+        void prev.disposeAll();
+      }
     }
     const llm = nextLlmClient ?? createRouterLlmClient(this.config);
     this.initClients(llm);
@@ -408,13 +418,14 @@ export class RouterDispatcher {
 
     try {
       const adapter = this.resolveSessionAdapter(plan.session);
+      const isNewSession = plan.isNewSession || plan.session.turnCount === 0;
       const runResult = await adapter.run(
         {
           cwd: plan.workspace.path,
           externalSessionId: plan.session.externalSessionId,
           prompt: plan.effectivePrompt,
-          title: plan.isNewSession ? plan.session.title : undefined,
-          isNewSession: plan.isNewSession,
+          title: isNewSession ? plan.session.title : undefined,
+          isNewSession,
         },
         options?.streamCallbacks,
       );

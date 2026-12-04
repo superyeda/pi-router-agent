@@ -4,7 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { loadDotEnvIntoProcess } from './env-store.js';
 
-export const BUILTIN_AGENT_TYPES = ['pi', 'claude-code', 'codex', 'gemini-cli', 'custom'] as const;
+export const BUILTIN_AGENT_TYPES = ['pi', 'claude-code', 'codex', 'antigravity', 'custom'] as const;
 export type AgentType = (typeof BUILTIN_AGENT_TYPES)[number];
 
 export const RouterLlmConfigSchema = z.object({
@@ -42,10 +42,10 @@ export const CodexConfigSchema = z.object({
   extraArgs: z.array(z.string()).default([]),
 });
 
-export const GeminiCliConfigSchema = z.object({
-  binary: z.string().min(1).default('gemini'),
+export const AntigravityCliConfigSchema = z.object({
+  binary: z.string().min(1).default('agy'),
   model: z.string().min(1).optional(),
-  approvalMode: z.enum(['default', 'auto_edit', 'yolo', 'plan']).default('auto_edit'),
+  mode: z.enum(['accept-edits', 'auto', 'plan', 'bypass']).default('accept-edits'),
   extraArgs: z.array(z.string()).default([]),
 });
 
@@ -60,7 +60,7 @@ export const AgentConfigSchema = z.object({
   workspaceOverrides: z.record(z.string(), z.enum(BUILTIN_AGENT_TYPES)).default({}),
   claudeCode: ClaudeCodeConfigSchema.default({}),
   codex: CodexConfigSchema.default({}),
-  geminiCli: GeminiCliConfigSchema.default({}),
+  antigravity: AntigravityCliConfigSchema.default({}),
   custom: CustomAgentConfigSchema.default({}),
 });
 
@@ -170,12 +170,51 @@ export function loadConfig(configPath = getConfigPath()): AppConfig {
     }
   }
 
-  // 兼容旧配置：若尚未设置 workspaces，仅迁移手动指定的 extraWorkspaces（不迁移自动扫描的 workspaceRoots）
+  // 兼容旧配置：迁移 extraWorkspaces，以及已由 Antigravity CLI 取代的 gemini-cli 配置
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const record = raw as Record<string, unknown>;
+    const record: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
     if (record.workspaces === undefined && Array.isArray(record.extraWorkspaces)) {
-      raw = { ...record, workspaces: record.extraWorkspaces };
+      record.workspaces = record.extraWorkspaces;
     }
+    if (record.agent && typeof record.agent === 'object' && !Array.isArray(record.agent)) {
+      const agentRec: Record<string, unknown> = { ...(record.agent as Record<string, unknown>) };
+      if (agentRec.default === 'gemini-cli') {
+        agentRec.default = 'antigravity';
+      }
+      if (
+        agentRec.workspaceOverrides &&
+        typeof agentRec.workspaceOverrides === 'object' &&
+        !Array.isArray(agentRec.workspaceOverrides)
+      ) {
+        const nextOverrides: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(agentRec.workspaceOverrides as Record<string, unknown>)) {
+          nextOverrides[k] = v === 'gemini-cli' ? 'antigravity' : v;
+        }
+        agentRec.workspaceOverrides = nextOverrides;
+      }
+      if (
+        agentRec.antigravity === undefined &&
+        agentRec.geminiCli &&
+        typeof agentRec.geminiCli === 'object' &&
+        !Array.isArray(agentRec.geminiCli)
+      ) {
+        const legacy = agentRec.geminiCli as Record<string, unknown>;
+        const mappedMode =
+          legacy.approvalMode === 'yolo'
+            ? 'bypass'
+            : legacy.approvalMode === 'plan'
+              ? 'plan'
+              : 'accept-edits';
+        agentRec.antigravity = {
+          binary: 'agy',
+          ...(typeof legacy.model === 'string' && legacy.model.trim() ? { model: legacy.model } : {}),
+          mode: mappedMode,
+          ...(Array.isArray(legacy.extraArgs) ? { extraArgs: legacy.extraArgs } : {}),
+        };
+      }
+      record.agent = agentRec;
+    }
+    raw = record;
   }
 
   const parsed = AppConfigSchema.safeParse(raw);
@@ -211,7 +250,11 @@ export function loadConfig(configPath = getConfigPath()): AppConfig {
     config.routerLlm.baseUrl = process.env.ROUTER_LLM_BASE_URL;
   }
   if (process.env.ROUTER_AGENT_TYPE) {
-    const agentCheck = AgentConfigSchema.shape.default.safeParse(process.env.ROUTER_AGENT_TYPE);
+    const rawAgentType =
+      process.env.ROUTER_AGENT_TYPE === 'gemini-cli'
+        ? 'antigravity'
+        : process.env.ROUTER_AGENT_TYPE;
+    const agentCheck = AgentConfigSchema.shape.default.safeParse(rawAgentType);
     if (!agentCheck.success) {
       throw new Error(`无效的环境变量 ROUTER_AGENT_TYPE: ${process.env.ROUTER_AGENT_TYPE}`);
     }

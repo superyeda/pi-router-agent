@@ -1,8 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process';
 import type { AppConfig } from '../config/config.js';
 import { JsonlFramer } from './jsonl-framer.js';
+import { collectNonJsonLine, formatInvalidStreamError } from './stream-diagnostics.js';
 import type {
   AgentAdapter,
+  AgentAttachOptions,
   AgentAttachSpec,
   AgentRunRequest,
   AgentRunResult,
@@ -47,8 +49,15 @@ export function buildCodexRunArgs(cfg: CodexConfig, req: AgentRunRequest): strin
   return args;
 }
 
-export function buildCodexAttachArgs(cfg: CodexConfig, externalSessionId: string): string[] {
-  const args: string[] = ['resume', externalSessionId];
+export function buildCodexAttachArgs(
+  cfg: CodexConfig,
+  externalSessionId: string,
+  options?: AgentAttachOptions,
+): string[] {
+  const args: string[] = [];
+  if (!options?.isNewSession && externalSessionId) {
+    args.push('resume', externalSessionId);
+  }
   if (cfg.model) {
     args.push('--model', cfg.model);
   }
@@ -148,10 +157,14 @@ export class CodexAdapter implements AgentAdapter {
 
   constructor(private readonly cfg: CodexConfig) {}
 
-  buildAttachSpec(cwd: string, externalSessionId: string): AgentAttachSpec {
+  buildAttachSpec(
+    cwd: string,
+    externalSessionId: string,
+    options?: AgentAttachOptions,
+  ): AgentAttachSpec {
     return {
       binary: this.cfg.binary,
-      args: buildCodexAttachArgs(this.cfg, externalSessionId),
+      args: buildCodexAttachArgs(this.cfg, externalSessionId, options),
       cwd,
     };
   }
@@ -163,6 +176,9 @@ export class CodexAdapter implements AgentAdapter {
     const args = buildCodexRunArgs(this.cfg, request);
     const framer = new JsonlFramer();
     const acc = new CodexStreamAccumulator(request.externalSessionId);
+    let sawJsonEvent = false;
+    const nonJsonLines: string[] = [];
+    let stderr = '';
 
     const exitCode = await new Promise<number>((resolve, reject) => {
       const child = spawn(this.cfg.binary, args, {
@@ -170,14 +186,18 @@ export class CodexAdapter implements AgentAdapter {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
-      let stderr = '';
       const handleLines = (lines: string[]) => {
         for (const line of lines) {
           try {
-            const event = JSON.parse(line) as CodexEventBase;
-            acc.consumeEvent(event, callbacks);
+            const event = JSON.parse(line) as unknown;
+            if (event && typeof event === 'object') {
+              sawJsonEvent = true;
+              acc.consumeEvent(event as CodexEventBase, callbacks);
+            } else {
+              collectNonJsonLine(nonJsonLines, line);
+            }
           } catch {
-            // 忽略非 JSON 行
+            collectNonJsonLine(nonJsonLines, line);
           }
         }
       };
@@ -194,7 +214,7 @@ export class CodexAdapter implements AgentAdapter {
         if (code !== 0) {
           reject(
             new Error(
-              `Codex 执行失败 (exit ${code ?? -1}): ${stderr.trim() || acc.errorMessage || '未知错误'}`,
+              `Codex 执行失败 (exit ${code ?? -1}): ${stderr.trim() || acc.errorMessage || nonJsonLines.join(' | ') || '未知错误'}`,
             ),
           );
           return;
@@ -203,17 +223,32 @@ export class CodexAdapter implements AgentAdapter {
       });
     });
 
+    if (!sawJsonEvent) {
+      throw new Error(
+        formatInvalidStreamError({
+          agentLabel: 'Codex CLI',
+          loginHint: '请在终端运行 `codex` 完成登录认证，或配置 OPENAI_API_KEY 环境变量。',
+          nonJsonLines,
+          stderr,
+        }),
+      );
+    }
+
     const result = acc.toResult();
     if (exitCode !== 0 || result.stopReason === 'error') {
       throw new Error(
-        `Codex 会话未正常完成: ${acc.errorMessage || '请检查 codex 登录状态或沙箱配置'}`,
+        `Codex 会话未正常完成: ${acc.errorMessage || stderr.trim() || nonJsonLines.join(' | ') || '请检查 codex 登录状态或沙箱配置'}`,
       );
     }
     return result;
   }
 
-  async attach(cwd: string, externalSessionId: string): Promise<number> {
-    const spec = this.buildAttachSpec(cwd, externalSessionId);
+  async attach(
+    cwd: string,
+    externalSessionId: string,
+    options?: AgentAttachOptions,
+  ): Promise<number> {
+    const spec = this.buildAttachSpec(cwd, externalSessionId, options);
     return new Promise<number>((resolve, reject) => {
       const child = spawn(spec.binary, spec.args, { cwd: spec.cwd, stdio: 'inherit' });
       child.on('error', (err) => reject(new Error(`无法启动 Codex 交互界面: ${err.message}`)));

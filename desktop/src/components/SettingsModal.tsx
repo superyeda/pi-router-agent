@@ -169,9 +169,9 @@ export function SettingsModal({
   const [codexBinary, setCodexBinary] = useState('codex');
   const [codexModel, setCodexModel] = useState('');
   const [codexSandbox, setCodexSandbox] = useState('');
-  const [geminiBinary, setGeminiBinary] = useState('gemini');
-  const [geminiModel, setGeminiModel] = useState('');
-  const [geminiApproval, setGeminiApproval] = useState('auto_edit');
+  const [antigravityBinary, setAntigravityBinary] = useState('agy');
+  const [antigravityModel, setAntigravityModel] = useState('');
+  const [antigravityMode, setAntigravityMode] = useState('accept-edits');
   const [customBinary, setCustomBinary] = useState('');
   const [customRunArgsText, setCustomRunArgsText] = useState('{{prompt}}');
 
@@ -205,9 +205,9 @@ export function SettingsModal({
     setCodexBinary(data.agents.codex.binary);
     setCodexModel(data.agents.codex.model);
     setCodexSandbox(data.agents.codex.sandbox);
-    setGeminiBinary(data.agents.geminiCli.binary);
-    setGeminiModel(data.agents.geminiCli.model);
-    setGeminiApproval(data.agents.geminiCli.approvalMode);
+    setAntigravityBinary(data.agents.antigravity.binary);
+    setAntigravityModel(data.agents.antigravity.model);
+    setAntigravityMode(data.agents.antigravity.mode);
     setCustomBinary(data.agents.custom.binary);
     setCustomRunArgsText(data.agents.custom.runArgs.join(' '));
 
@@ -336,7 +336,11 @@ export function SettingsModal({
           },
           claudeCode: { binary: claudeBinary, model: claudeModel, permissionMode: claudePerm },
           codex: { binary: codexBinary, model: codexModel, sandbox: codexSandbox },
-          geminiCli: { binary: geminiBinary, model: geminiModel, approvalMode: geminiApproval },
+          antigravity: {
+            binary: antigravityBinary,
+            model: antigravityModel,
+            mode: antigravityMode,
+          },
           custom: {
             binary: customBinary,
             runArgs: customRunArgsText.split(/\s+/).filter(Boolean),
@@ -620,36 +624,36 @@ export function SettingsModal({
                     </div>
                   )}
 
-                  {defaultAgent === 'gemini-cli' && (
+                  {defaultAgent === 'antigravity' && (
                     <div className="grid grid-cols-3 gap-3">
                       <label className="space-y-1">
                         <span className="text-zinc-400">可执行文件</span>
                         <input
-                          value={geminiBinary}
-                          onChange={(e) => setGeminiBinary(e.target.value)}
+                          value={antigravityBinary}
+                          onChange={(e) => setAntigravityBinary(e.target.value)}
                           className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-zinc-100"
                         />
                       </label>
                       <label className="space-y-1">
                         <span className="text-zinc-400">模型（可选）</span>
                         <input
-                          value={geminiModel}
-                          onChange={(e) => setGeminiModel(e.target.value)}
+                          value={antigravityModel}
+                          onChange={(e) => setAntigravityModel(e.target.value)}
                           placeholder="留空用默认"
                           className="w-full rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 font-mono text-zinc-100"
                         />
                       </label>
                       <label className="space-y-1">
-                        <span className="text-zinc-400">审批模式</span>
+                        <span className="text-zinc-400">执行模式</span>
                         <select
-                          value={geminiApproval}
-                          onChange={(e) => setGeminiApproval(e.target.value)}
+                          value={antigravityMode}
+                          onChange={(e) => setAntigravityMode(e.target.value)}
                           className="w-full rounded-lg border border-white/10 bg-black/60 px-2.5 py-1.5 font-mono text-zinc-100"
                         >
-                          <option value="auto_edit">auto_edit (推荐)</option>
-                          <option value="yolo">yolo</option>
-                          <option value="default">default</option>
-                          <option value="plan">plan</option>
+                          <option value="accept-edits">accept-edits (推荐)</option>
+                          <option value="auto">auto</option>
+                          <option value="plan">plan (只读规划)</option>
+                          <option value="bypass">bypass (跳过权限确认)</option>
                         </select>
                       </label>
                     </div>

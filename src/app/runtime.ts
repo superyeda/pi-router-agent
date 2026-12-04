@@ -76,12 +76,13 @@ export function createRuntime(options?: CreateRuntimeOptions): RouterRuntime {
     dispatcher,
     reloadConfig(nextConfig?: AppConfig): AppConfig {
       const reloaded = nextConfig ?? loadConfig(configPath);
+      Object.assign(config, reloaded);
       const prevAdapters = adapters;
       void prevAdapters.disposeAll();
-      llmClient = createRouterLlmClient(reloaded);
-      adapters = createAdapterRegistry(reloaded);
+      llmClient = createRouterLlmClient(config);
+      adapters = createAdapterRegistry(config);
       adapter = adapters.getDefault();
-      dispatcher.reloadConfig(reloaded, llmClient);
+      dispatcher.reloadConfig(config, llmClient, adapters);
       return config;
     },
     close() {

@@ -133,7 +133,7 @@ export interface SettingsSnapshot {
     };
     claudeCode: { binary: string; model: string; permissionMode: string };
     codex: { binary: string; model: string; sandbox: string };
-    geminiCli: { binary: string; model: string; approvalMode: string };
+    antigravity: { binary: string; model: string; mode: string };
     custom: { binary: string; runArgs: string[]; attachArgs: string[] };
   };
   routerLlm: {
@@ -168,7 +168,7 @@ export interface SaveSettingsRequest {
     };
     claudeCode?: { binary?: string; model?: string; permissionMode?: string };
     codex?: { binary?: string; model?: string; sandbox?: string };
-    geminiCli?: { binary?: string; model?: string; approvalMode?: string };
+    antigravity?: { binary?: string; model?: string; mode?: string };
     custom?: { binary?: string; runArgs?: string[]; attachArgs?: string[] };
   };
   routerLlm?: {

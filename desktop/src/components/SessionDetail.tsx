@@ -19,7 +19,7 @@ import type {
   SessionCard,
   WorkspaceProfile,
 } from '../../shared/ipc-types.js';
-import { formatDuration, formatRelativeTime } from '../lib/format.js';
+import { formatDuration, formatRelativeTime, getAdapterDisplayName } from '../lib/format.js';
 import { EmbeddedTerminal } from './EmbeddedTerminal.js';
 import { MarkdownView } from './MarkdownView.js';
 import { PiSessionConsole } from './PiSessionConsole.js';
@@ -124,6 +124,8 @@ export function SessionDetail({
     );
   }
 
+  const adapterLabel = getAdapterDisplayName(session.adapter);
+
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {/* 会话头部信息条 */}
@@ -134,6 +136,9 @@ export function SessionDetail({
               #{session.id}
             </span>
             <h2 className="truncate text-sm font-semibold text-zinc-100">{session.title}</h2>
+            <span className="rounded-md border border-indigo-400/25 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-indigo-200">
+              {adapterLabel}
+            </span>
             {session.status === 'archived' && (
               <span className="rounded-md bg-zinc-700/50 px-1.5 py-0.5 text-[10.5px] text-zinc-400">
                 已归档
@@ -176,7 +181,7 @@ export function SessionDetail({
             className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-400/30 bg-cyan-500/12 px-3 py-1.5 text-xs font-medium text-cyan-200 transition-colors hover:bg-cyan-500/22"
           >
             <Terminal className="h-3.5 w-3.5" />
-            在终端接管 pi
+            在终端接管 {adapterLabel}
           </button>
 
           {session.status !== 'archived' && (
@@ -264,7 +269,7 @@ export function SessionDetail({
                         {status === 'running' ? (
                           <span className="inline-flex items-center gap-1.5 text-cyan-300">
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            pi 正在处理...
+                            {adapterLabel} 正在处理...
                           </span>
                         ) : status === 'queued' ? (
                           <span className="inline-flex items-center gap-1.5 text-amber-300">
@@ -279,7 +284,7 @@ export function SessionDetail({
                         ) : (
                           <span className="inline-flex items-center gap-1.5 text-emerald-300">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            pi 回复
+                            {adapterLabel} 回复
                           </span>
                         )}
                         {durationMs !== undefined && (

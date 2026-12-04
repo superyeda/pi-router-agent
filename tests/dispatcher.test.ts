@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { AdapterRegistry } from '../src/adapters/registry.js';
 import type { AgentAdapter, AgentRunRequest } from '../src/adapters/types.js';
 import { buildCarryOverPrompt, RouterDispatcher } from '../src/app/dispatcher.js';
-import { AppConfigSchema, loadConfig } from '../src/config/config.js';
+import { createRuntime } from '../src/app/runtime.js';
+import { AppConfigSchema, loadConfig, saveConfig } from '../src/config/config.js';
 import type { RouterLlmClient } from '../src/router/llm-client.js';
 import { AuditRepo } from '../src/store/audit-repo.js';
 import { openDatabase } from '../src/store/db.js';
@@ -210,5 +212,137 @@ describe('RouterDispatcher end-to-end orchestration', () => {
       '/skill:grill-me 继续校验幂等键设计',
     );
     expect(carried.startsWith('/skill:grill-me 继续校验幂等键设计\n\n[前情摘要')).toBe(true);
+  });
+
+  it('treats reused session with turnCount=0 as new session until first turn succeeds', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-disp-retry-'));
+    tmpDirs.push(root);
+    const projA = path.join(root, 'payment-api');
+    fs.mkdirSync(projA, { recursive: true });
+    fs.writeFileSync(path.join(projA, 'package.json'), JSON.stringify({ name: 'payment-api' }));
+
+    const configPath = path.join(root, 'config.json');
+    const db = openDatabase(':memory:');
+    const wsRepo = new WorkspaceRepo(db);
+    const sessRepo = new SessionRepo(db);
+    const auditRepo = new AuditRepo(db);
+    const config = AppConfigSchema.parse({
+      workspaces: [projA],
+      agent: { default: 'antigravity' },
+    });
+
+    let callIdx = 0;
+    const llmClient: RouterLlmClient = {
+      label: 'mock',
+      async completeJson() {
+        callIdx += 1;
+        return {
+          title: 'Antigravity 测试会话',
+          summary: `第 ${callIdx} 次`,
+          status: 'active',
+          touchedModules: [],
+        };
+      },
+    };
+
+    const recordedRuns: AgentRunRequest[] = [];
+    let shouldFail = true;
+    const registry = new AdapterRegistry(config);
+    const mockAntigravityAdapter: AgentAdapter = {
+      name: 'antigravity',
+      async run(req) {
+        recordedRuns.push(req);
+        if (shouldFail) {
+          throw new Error('需要登录认证');
+        }
+        return {
+          externalSessionId: 'agy-real-session-1',
+          assistantReply: 'OK',
+          observedFiles: [],
+          aborted: false,
+          stopReason: 'stop',
+        };
+      },
+      async attach() {
+        return 0;
+      },
+      async healthCheck() {
+        return { ok: true, detail: 'mock agy' };
+      },
+    };
+    const origGet = registry.get.bind(registry);
+    registry.get = (name) => (name === 'antigravity' ? mockAntigravityAdapter : origGet(name));
+    registry.getForWorkspace = () => mockAntigravityAdapter;
+
+    const dispatcher = new RouterDispatcher(
+      config,
+      wsRepo,
+      sessRepo,
+      auditRepo,
+      llmClient,
+      registry,
+      undefined,
+      configPath,
+    );
+
+    // 第 1 次：新建会话失败，turnCount 保持 0
+    await expect(dispatcher.dispatch('@payment-api /new 你好')).rejects.toThrow(/登录认证/);
+    const created = sessRepo.getLatest('payment-api')!;
+    expect(created.adapter).toBe('antigravity');
+    expect(created.turnCount).toBe(0);
+    expect(recordedRuns[0]?.isNewSession).toBe(true);
+
+    // 第 2 次：reuse 尚未成功的 s01，仍应作为新会话启动而不带 --resume
+    shouldFail = false;
+    const res2 = await dispatcher.dispatch(`@payment-api #${created.id} 再试一次`);
+    expect(recordedRuns[1]?.isNewSession).toBe(true);
+    expect(res2.session?.turnCount).toBe(1);
+    expect(res2.session?.externalSessionId).toBe('agy-real-session-1');
+
+    // 第 3 次：已有成功轮次 (turnCount=1)，reuse 应携带 isNewSession=false 恢复会话
+    await dispatcher.dispatch(`@payment-api #${created.id} 继续第三轮`);
+    expect(recordedRuns[2]?.isNewSession).toBe(false);
+    expect(recordedRuns[2]?.externalSessionId).toBe('agy-real-session-1');
+
+    db.close();
+  });
+
+  it('syncs runtime.config, runtime.adapter, and dispatcher adapters on reloadConfig', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-runtime-reload-'));
+    tmpDirs.push(root);
+    const projA = path.join(root, 'demo-app');
+    fs.mkdirSync(projA, { recursive: true });
+    fs.writeFileSync(path.join(projA, 'package.json'), JSON.stringify({ name: 'demo-app' }));
+
+    const configPath = path.join(root, 'config.json');
+    const initialCfg = AppConfigSchema.parse({
+      workspaces: [projA],
+      routerLlm: { provider: 'ollama', model: 'qwen2.5:7b' },
+      agent: { default: 'pi' },
+    });
+    saveConfig(initialCfg, configPath);
+
+    const runtime = createRuntime({ configPath, dbPath: ':memory:' });
+    try {
+      expect(runtime.config.agent.default).toBe('pi');
+      expect(runtime.adapter.name).toBe('pi');
+
+      const nextCfg = loadConfig(configPath);
+      nextCfg.agent.default = 'antigravity';
+      saveConfig(nextCfg, configPath);
+      runtime.reloadConfig(nextCfg);
+
+      expect(runtime.config.agent.default).toBe('antigravity');
+      expect(runtime.adapter.name).toBe('antigravity');
+      expect(runtime.adapters.getDefault().name).toBe('antigravity');
+
+      const planned = await runtime.dispatcher.plan('@demo-app /new 检查一下', { dryRun: true });
+      expect(planned.status).toBe('planned');
+      if (planned.status === 'planned') {
+        expect(planned.plan.session.adapter).toBe('antigravity');
+      }
+    } finally {
+      runtime.close();
+    }
   });
 });

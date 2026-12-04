@@ -1,8 +1,14 @@
 import { execFileSync, spawn } from 'node:child_process';
 import type { AppConfig } from '../config/config.js';
 import { JsonlFramer } from './jsonl-framer.js';
+import {
+  collectNonJsonLine,
+  extractErrorMessage,
+  formatInvalidStreamError,
+} from './stream-diagnostics.js';
 import type {
   AgentAdapter,
+  AgentAttachOptions,
   AgentAttachSpec,
   AgentRunRequest,
   AgentRunResult,
@@ -61,8 +67,14 @@ export function buildClaudeRunArgs(cfg: ClaudeConfig, req: AgentRunRequest): str
   return args;
 }
 
-export function buildClaudeAttachArgs(cfg: ClaudeConfig, externalSessionId: string): string[] {
-  const args: string[] = ['--resume', externalSessionId];
+export function buildClaudeAttachArgs(
+  cfg: ClaudeConfig,
+  externalSessionId: string,
+  options?: AgentAttachOptions,
+): string[] {
+  const args: string[] = options?.isNewSession
+    ? ['--session-id', externalSessionId]
+    : ['--resume', externalSessionId];
   if (cfg.model) {
     args.push('--model', cfg.model);
   }
@@ -190,9 +202,7 @@ export class ClaudeStreamAccumulator {
           this.errorMessage =
             typeof event.result === 'string' && event.result
               ? event.result
-              : typeof event.error === 'string'
-                ? event.error
-                : 'Claude Code 返回执行错误';
+              : extractErrorMessage(event.error, 'Claude Code 返回执行错误');
         }
         break;
       }
@@ -219,10 +229,14 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   constructor(private readonly cfg: ClaudeConfig) {}
 
-  buildAttachSpec(cwd: string, externalSessionId: string): AgentAttachSpec {
+  buildAttachSpec(
+    cwd: string,
+    externalSessionId: string,
+    options?: AgentAttachOptions,
+  ): AgentAttachSpec {
     return {
       binary: this.cfg.binary,
-      args: buildClaudeAttachArgs(this.cfg, externalSessionId),
+      args: buildClaudeAttachArgs(this.cfg, externalSessionId, options),
       cwd,
     };
   }
@@ -234,6 +248,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const args = buildClaudeRunArgs(this.cfg, request);
     const framer = new JsonlFramer();
     const acc = new ClaudeStreamAccumulator(request.externalSessionId);
+    let sawJsonEvent = false;
+    const nonJsonLines: string[] = [];
+    let stderr = '';
 
     const exitCode = await new Promise<number>((resolve, reject) => {
       const child = spawn(this.cfg.binary, args, {
@@ -241,14 +258,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
-      let stderr = '';
       const handleLines = (lines: string[]) => {
         for (const line of lines) {
           try {
-            const event = JSON.parse(line) as ClaudeEventBase;
-            acc.consumeEvent(event, callbacks);
+            const event = JSON.parse(line) as unknown;
+            if (event && typeof event === 'object') {
+              sawJsonEvent = true;
+              acc.consumeEvent(event as ClaudeEventBase, callbacks);
+            } else {
+              collectNonJsonLine(nonJsonLines, line);
+            }
           } catch {
-            // 忽略非 JSON 行
+            collectNonJsonLine(nonJsonLines, line);
           }
         }
       };
@@ -265,7 +286,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         if (code !== 0) {
           reject(
             new Error(
-              `Claude Code 执行失败 (exit ${code ?? -1}): ${stderr.trim() || acc.errorMessage || '未知错误'}`,
+              `Claude Code 执行失败 (exit ${code ?? -1}): ${stderr.trim() || acc.errorMessage || nonJsonLines.join(' | ') || '未知错误'}`,
             ),
           );
           return;
@@ -274,17 +295,32 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       });
     });
 
+    if (!sawJsonEvent) {
+      throw new Error(
+        formatInvalidStreamError({
+          agentLabel: 'Claude Code',
+          loginHint: '请在终端运行 `claude` 完成登录认证，或配置 ANTHROPIC_API_KEY 环境变量。',
+          nonJsonLines,
+          stderr,
+        }),
+      );
+    }
+
     const result = acc.toResult();
     if (exitCode !== 0 || result.stopReason === 'error') {
       throw new Error(
-        `Claude Code 会话未正常完成: ${acc.errorMessage || '请检查 claude 登录状态或模型配置'}`,
+        `Claude Code 会话未正常完成: ${acc.errorMessage || stderr.trim() || nonJsonLines.join(' | ') || '请检查 claude 登录状态或模型配置'}`,
       );
     }
     return result;
   }
 
-  async attach(cwd: string, externalSessionId: string): Promise<number> {
-    const spec = this.buildAttachSpec(cwd, externalSessionId);
+  async attach(
+    cwd: string,
+    externalSessionId: string,
+    options?: AgentAttachOptions,
+  ): Promise<number> {
+    const spec = this.buildAttachSpec(cwd, externalSessionId, options);
     return new Promise<number>((resolve, reject) => {
       const child = spawn(spec.binary, spec.args, { cwd: spec.cwd, stdio: 'inherit' });
       child.on('error', (err) => reject(new Error(`无法启动 Claude Code 交互界面: ${err.message}`)));

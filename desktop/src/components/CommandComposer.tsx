@@ -188,7 +188,7 @@ export function CommandComposer({
               <div className="mb-2 flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-1.5 font-medium text-indigo-200">
                   <FlaskConical className="h-3.5 w-3.5 text-cyan-300" />
-                  Dry-Run 路由演练结果（未实际执行 pi）
+                  Dry-Run 路由演练结果（未实际执行 Agent）
                 </span>
                 <div className="flex items-center gap-2">
                   <button

@@ -269,4 +269,72 @@ describe('mission-feed helpers', () => {
     expect(failedOnly.recentHistoryItems.map((i) => i.job.id)).toEqual(['j08', 'j07', 'j05', 'j02']);
     expect(failedOnly.olderHistoryItems).toHaveLength(0);
   });
+
+  it('excludes all jobs belonging to archived sessions from feed items and counts', () => {
+    const sessions: SessionCard[] = [
+      makeSession({ id: 's-active', status: 'active', title: '活跃会话' }),
+      makeSession({ id: 's-archived', status: 'archived', title: '已归档会话' }),
+    ];
+
+    const jobs: JobRecord[] = [
+      makeJob({ id: 'j01', seq: 1, sessionId: 's-archived', status: 'completed', prompt: '归档已完成需求' }),
+      makeJob({ id: 'j02', seq: 2, sessionId: 's-archived', status: 'failed', errorMessage: 'boom', prompt: '归档失败需求' }),
+      makeJob({ id: 'j03', seq: 3, sessionId: 's-archived', status: 'queued', prompt: '归档排队需求' }),
+      makeJob({ id: 'j04', seq: 4, sessionId: 's-archived', status: 'running', prompt: '归档运行中需求' }),
+      makeJob({ id: 'j05', seq: 5, sessionId: 's-active', status: 'completed', prompt: '活跃历史需求' }),
+      makeJob({ id: 'j06', seq: 6, sessionId: 's-active', status: 'failed', errorMessage: 'err', prompt: '活跃失败需求' }),
+    ];
+
+    const liveJobs: Record<string, LiveJobState> = {
+      j04: {
+        jobId: 'j04',
+        sessionId: 's-archived',
+        workspaceId: 'router-agent',
+        prompt: '归档运行中需求',
+        status: 'running',
+        tools: [],
+        output: 'streaming...',
+        createdAt: '2026-11-28T10:00:00.000Z',
+      },
+    };
+
+    const allSections = buildFeedSections({
+      jobs,
+      sessions,
+      auditLogs: [],
+      liveJobs,
+      routingByJobId: {},
+      recentlyCompletedJobIds: {},
+      selectedWorkspaceId: null,
+      statusFilter: 'all',
+      searchQuery: '',
+    });
+
+    expect(allSections.counts).toEqual({
+      total: 2,
+      active: 0,
+      running: 0,
+      queued: 0,
+      failed: 1,
+    });
+    expect(allSections.runningItems).toHaveLength(0);
+    expect(allSections.queuedItems).toHaveLength(0);
+    expect(allSections.historyItems.map((i) => i.job.id)).toEqual(['j06', 'j05']);
+
+    const searchArchived = buildFeedSections({
+      jobs,
+      sessions,
+      auditLogs: [],
+      liveJobs,
+      routingByJobId: {},
+      recentlyCompletedJobIds: {},
+      selectedWorkspaceId: null,
+      statusFilter: 'all',
+      searchQuery: '归档',
+    });
+
+    expect(searchArchived.runningItems).toHaveLength(0);
+    expect(searchArchived.queuedItems).toHaveLength(0);
+    expect(searchArchived.historyItems).toHaveLength(0);
+  });
 });

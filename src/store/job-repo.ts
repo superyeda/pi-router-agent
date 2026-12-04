@@ -97,9 +97,23 @@ export class JobRepo {
     return row ? mapRow(row) : null;
   }
 
-  listRecent(limit = 30): JobRecord[] {
+  listRecent(limit = 30, options?: { includeArchived?: boolean }): JobRecord[] {
+    const includeArchived = options?.includeArchived ?? true;
+    if (includeArchived) {
+      const rows = this.db
+        .prepare('SELECT * FROM jobs ORDER BY seq DESC LIMIT ?')
+        .all(limit) as unknown as JobRow[];
+      return rows.map(mapRow);
+    }
+
     const rows = this.db
-      .prepare('SELECT * FROM jobs ORDER BY seq DESC LIMIT ?')
+      .prepare(`
+        SELECT j.* FROM jobs j
+        LEFT JOIN sessions s ON LOWER(s.id) = LOWER(j.session_id)
+        WHERE COALESCE(s.status, '') != 'archived'
+        ORDER BY j.seq DESC
+        LIMIT ?
+      `)
       .all(limit) as unknown as JobRow[];
     return rows.map(mapRow);
   }

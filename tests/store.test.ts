@@ -181,6 +181,11 @@ describe('config & store layer', () => {
     });
     expect(j2.id).toBe('j02');
     expect(jobRepo.listBySession('s02').map((j) => j.id)).toEqual([j1.id, j3.id]);
+    expect(jobRepo.listRecent(30).map((j) => j.id)).toEqual([j3.id, j2.id, j1.id]);
+    expect(jobRepo.listRecent(30, { includeArchived: false }).map((j) => j.id)).toEqual([
+      j3.id,
+      j1.id,
+    ]);
 
     db.close();
   });

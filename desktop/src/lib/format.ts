@@ -51,6 +51,23 @@ export function getConfidenceTone(score: number): {
   };
 }
 
+export function getAdapterDisplayName(adapter?: string): string {
+  switch (adapter) {
+    case 'pi':
+      return 'Pi';
+    case 'antigravity':
+      return 'Antigravity CLI';
+    case 'claude-code':
+      return 'Claude Code';
+    case 'codex':
+      return 'Codex CLI';
+    case 'custom':
+      return 'Custom CLI';
+    default:
+      return adapter || 'Agent';
+  }
+}
+
 export function getActionLabel(action: 'reuse' | 'new' | 'carry_over' | 'clarify'): {
   text: string;
   className: string;

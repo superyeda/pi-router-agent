@@ -275,7 +275,7 @@ export class RouterDesktopService {
       includeArchived,
       limit: 100,
     });
-    const jobs = this.runtime.jobRepo.listRecent(60);
+    const jobs = this.runtime.jobRepo.listRecent(60, { includeArchived: false });
     const auditLogs = this.runtime.auditRepo.listRecent(80);
 
     const liveJobsRecord: Record<string, LiveJobState> = {};
@@ -544,7 +544,9 @@ export class RouterDesktopService {
       await this.piBridge.releaseExternalSession(session.externalSessionId);
     }
     const spec = adapter.buildAttachSpec
-      ? adapter.buildAttachSpec(ws.path, session.externalSessionId)
+      ? adapter.buildAttachSpec(ws.path, session.externalSessionId, {
+          isNewSession: session.turnCount === 0,
+        })
       : {
           binary: this.runtime.config.pi.binary,
           args: buildPiAttachArgs(this.runtime.config.pi, session.externalSessionId),
@@ -661,7 +663,9 @@ export class RouterDesktopService {
     }
 
     const spec = adapter.buildAttachSpec
-      ? adapter.buildAttachSpec(ws.path, session.externalSessionId)
+      ? adapter.buildAttachSpec(ws.path, session.externalSessionId, {
+          isNewSession: session.turnCount === 0,
+        })
       : {
           binary: this.runtime.config.pi.binary,
           args: buildPiAttachArgs(this.runtime.config.pi, session.externalSessionId),
@@ -744,10 +748,10 @@ export class RouterDesktopService {
           model: cfg.agent.codex.model ?? '',
           sandbox: cfg.agent.codex.sandbox ?? '',
         },
-        geminiCli: {
-          binary: cfg.agent.geminiCli.binary,
-          model: cfg.agent.geminiCli.model ?? '',
-          approvalMode: cfg.agent.geminiCli.approvalMode,
+        antigravity: {
+          binary: cfg.agent.antigravity.binary,
+          model: cfg.agent.antigravity.model ?? '',
+          mode: cfg.agent.antigravity.mode,
         },
         custom: {
           binary: cfg.agent.custom.binary,
@@ -823,14 +827,14 @@ export class RouterDesktopService {
       next.agent.codex.sandbox = (req.agents.codex.sandbox?.trim() ||
         undefined) as AppConfig['agent']['codex']['sandbox'];
     }
-    if (req.agents?.geminiCli) {
-      if (req.agents.geminiCli.binary !== undefined && req.agents.geminiCli.binary.trim()) {
-        next.agent.geminiCli.binary = req.agents.geminiCli.binary.trim();
+    if (req.agents?.antigravity) {
+      if (req.agents.antigravity.binary !== undefined && req.agents.antigravity.binary.trim()) {
+        next.agent.antigravity.binary = req.agents.antigravity.binary.trim();
       }
-      next.agent.geminiCli.model = req.agents.geminiCli.model?.trim() || undefined;
-      if (req.agents.geminiCli.approvalMode) {
-        next.agent.geminiCli.approvalMode = req.agents.geminiCli
-          .approvalMode as AppConfig['agent']['geminiCli']['approvalMode'];
+      next.agent.antigravity.model = req.agents.antigravity.model?.trim() || undefined;
+      if (req.agents.antigravity.mode) {
+        next.agent.antigravity.mode = req.agents.antigravity
+          .mode as AppConfig['agent']['antigravity']['mode'];
       }
     }
     if (req.agents?.custom) {

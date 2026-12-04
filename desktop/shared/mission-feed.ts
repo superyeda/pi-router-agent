@@ -208,12 +208,16 @@ export function buildFeedSections({
     }
   }
 
-  const workspaceJobs = selectedWorkspaceId
-    ? jobs.filter((job) => job.workspaceId === selectedWorkspaceId)
-    : jobs;
+  const visibleJobs = jobs.filter((job) => {
+    if (selectedWorkspaceId && job.workspaceId !== selectedWorkspaceId) {
+      return false;
+    }
+    const session = sessionMap.get(job.sessionId);
+    return session?.status !== 'archived';
+  });
 
   const counts: FeedCounts = {
-    total: workspaceJobs.length,
+    total: visibleJobs.length,
     active: 0,
     running: 0,
     queued: 0,
@@ -225,7 +229,7 @@ export function buildFeedSections({
   const queuedItems: ResolvedFeedItem[] = [];
   const historyItems: ResolvedFeedItem[] = [];
 
-  for (const job of workspaceJobs) {
+  for (const job of visibleJobs) {
     const live = liveJobs[job.id];
     const status = live?.status ?? job.status;
 

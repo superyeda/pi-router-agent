@@ -48,11 +48,11 @@ export {
   CodexStreamAccumulator,
 } from './adapters/codex-adapter.js';
 export {
-  buildGeminiAttachArgs,
-  buildGeminiRunArgs,
-  GeminiCliAdapter,
-  GeminiStreamAccumulator,
-} from './adapters/gemini-cli-adapter.js';
+  AntigravityCliAdapter,
+  AntigravityStreamAccumulator,
+  buildAntigravityAttachArgs,
+  buildAntigravityRunArgs,
+} from './adapters/antigravity-adapter.js';
 export { CustomAgentAdapter, interpolateTemplateArgs } from './adapters/custom-adapter.js';
 export {
   AdapterRegistry,

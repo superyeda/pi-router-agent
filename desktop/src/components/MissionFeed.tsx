@@ -110,7 +110,7 @@ function HoverActionButtons({
           e.stopPropagation();
           onAttachSession(job.sessionId);
         }}
-        title="在终端接管原生 pi"
+        title="在终端接管会话"
         aria-label={`在终端接管会话 #${job.sessionId}`}
         className="rounded-md border border-white/[0.08] bg-white/[0.04] p-1 text-zinc-300 transition-colors hover:border-cyan-400/40 hover:bg-cyan-500/15 hover:text-cyan-200"
       >
